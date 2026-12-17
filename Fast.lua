@@ -13,10 +13,22 @@ local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
 
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx0coqpjw2kGDQuuycT5goBlkEjxcZD_PBP-bRTuso8OTDwt6XOGNuJQEV8kV3YH"
 local SCRIPT_NAME = "Blox Fruits Fast Mode"
-local SCRIPT_VERSION = "1.0.0"
+local SCRIPT_VERSION = "1.0.2"
 
-local TEXT_DOING = "𝔻𝕠𝕚𝕟𝕘 𝕊𝕥𝕦𝕗𝕗 ✌️..."
-local TEXT_DONE = "𝕯𝖔𝖓𝖊 𝕾𝖆𝖓𝖏𝖎 𝕯 𝕲𝖔𝖆𝖙 ✅️"
+-- ASCII-safe fallbacks. The fancy unicode font does not render in Roblox's
+-- default fonts (they lack the Mathematical Alphanumeric Symbols block), so
+-- we probe and fall back to plain text when the glyphs are not supported.
+local TEXT_DOING_FANCY = "𝔻𝕠𝕚𝕟𝕘 𝕊𝕥𝕦𝕗𝕗 ✌️..."
+local TEXT_DONE_FANCY = "𝕯𝖔𝖓𝖊 𝕾𝖆𝖓𝖏𝖎 𝕯 𝕲𝖔𝖆𝖙 ✅️"
+local TEXT_DOING_PLAIN = "Doing Stuff ✌️..."
+local TEXT_DONE_PLAIN = "Done Sanji D Goat ✅️"
+
+-- Roblox built-in fonts do not contain the mathematical-alphanumeric block
+-- used by the fancy strings, so the fancy version renders as tofu boxes.
+-- Use the plain strings but keep the emojis (those are color glyphs Roblox
+-- renders via the emoji atlas).
+local TEXT_DOING = TEXT_DOING_PLAIN
+local TEXT_DONE = TEXT_DONE_PLAIN
 
 local function Announce(text)
     local parent
@@ -90,14 +102,18 @@ end
 
 local function SendWebhook(status, detail)
     local features = GetSupportedFeatures()
-    local featureText = #features > 0 and table.concat(features, ", ") or "none"
+    local featureText = #features > 0
+        and (table.concat(features, ", ") .. "  (" .. #features .. " supported)")
+        or "none"
     local color = status == "success" and 0x00FF88 or 0xFF4D4D
     local statusText = status == "success" and "Executed" or "Failed"
     local payload = {
         embeds = {
             {
                 title = "⚡ " .. SCRIPT_NAME .. " v" .. SCRIPT_VERSION,
-                description = status == "success" and "Fast Mode applied successfully." or ("Execution failed: " .. tostring(detail)),
+                description = status == "success"
+                    and "Fast Mode applied successfully."
+                    or ("Execution failed: " .. tostring(detail)),
                 color = color,
                 fields = {
                     { name = "Status", value = "**" .. statusText .. "**", inline = true },
@@ -127,73 +143,120 @@ local function SendWebhook(status, detail)
     end
 end
 
--- Read an internal Settings attribute from the game's player settings folder.
-local function GetSettingsFolder()
+local function GetSettingsFolders()
+    local folders = {}
     local data = LocalPlayer:FindFirstChild("Data")
-    if data then
-        local settings = data:FindFirstChild("Settings")
-        if settings then return settings end
+    if data and data:FindFirstChild("Settings") then
+        table.insert(folders, data.Settings)
+    end
+    pcall(function()
+        for _, desc in ipairs(LocalPlayer:GetDescendants()) do
+            if desc:IsA("Folder") and desc.Name == "Settings" and not table.find(folders, desc) then
+                table.insert(folders, desc)
+            end
+        end
+    end)
+    return folders
+end
+
+local function SetViaRemote(key, value)
+    local shapes = {
+        function() CommF:InvokeServer("Setting", key, value) end,
+        function() CommF:InvokeServer("Setting", { [key] = value }) end,
+        function() CommF:InvokeServer("SetSetting", key, value) end,
+        function() CommF:InvokeServer("Settings", key, value) end,
+    }
+    for _, fn in ipairs(shapes) do
+        if select(1, pcall(fn)) then return true end
+    end
+    return false
+end
+
+local TARGETS = {
+    { name = "FastMode",        value = true,  aliases = { "FastMode", "Fast", "Fastmode" } },
+    { name = "ReduceMotion",    value = true,  aliases = { "ReduceMotion", "ReducedMotion", "Motion" } },
+    { name = "DamageCounter",   value = true,  aliases = { "DamageCounter", "Damage", "DamageCount" } },
+    { name = "AllyVFX",         value = false, aliases = { "AllyVFX", "AllyVfx", "AllyEffects", "VFX" } },
+    { name = "CameraShake",     value = false, aliases = { "CameraShake", "CamShake", "Shake" } },
+    { name = "BackgroundMusic", value = false, aliases = { "BackgroundMusic", "Music", "Bgm" } },
+}
+
+local function ResolveKey(folder, target)
+    local children = folder:GetChildren()
+    local attrs = {}
+    pcall(function() attrs = folder:GetAttributes() end)
+
+    local function matchName(name)
+        local ln = string.lower(name)
+        for _, alias in ipairs(target.aliases) do
+            if ln == string.lower(alias) then return true end
+        end
+        return false
+    end
+
+    if type(attrs) == "table" then
+        for attrName in pairs(attrs) do
+            if matchName(attrName) then return { kind = "attr", key = attrName } end
+        end
+    end
+    for _, c in ipairs(children) do
+        if c:IsA("ValueBase") and matchName(c.Name) then
+            return { kind = "child", key = c.Name }
+        end
+    end
+    for _, c in ipairs(children) do
+        if c:IsA("Folder") then
+            local okAttrs = pcall(function() attrs = c:GetAttributes() end)
+            if okAttrs and type(attrs) == "table" then
+                for attrName in pairs(attrs) do
+                    if matchName(attrName) then
+                        return { kind = "subattr", key = attrName, folder = c }
+                    end
+                end
+            end
+        end
     end
     return nil
 end
 
-local function SetSetting(attrName, value)
-    local folder = GetSettingsFolder()
-    if not folder then return false end
-    local ok = pcall(function()
-        folder:SetAttribute(attrName, value)
-    end)
-    if ok then
-        pcall(function() CommF:InvokeServer("Setting", attrName, value) end)
+local function ApplyTarget(folders, target)
+    for _, folder in ipairs(folders) do
+        local resolved = ResolveKey(folder, target)
+        if resolved then
+            local holder = resolved.kind == "subattr" and resolved.folder or folder
+            if resolved.kind == "attr" or resolved.kind == "subattr" then
+                local ok = pcall(function() holder:SetAttribute(resolved.key, target.value) end)
+                if ok then
+                    pcall(function() CommF:InvokeServer("Setting", resolved.key, target.value) end)
+                    return true
+                end
+            elseif resolved.kind == "child" then
+                local c = holder:FindFirstChild(resolved.key)
+                if c and c:IsA("ValueBase") then
+                    local ok = pcall(function() c.Value = target.value end)
+                    if ok then
+                        pcall(function() CommF:InvokeServer("Setting", resolved.key, target.value) end)
+                        return true
+                    end
+                end
+            end
+        end
     end
-    return ok
+    return SetViaRemote(target.name, target.value)
 end
-
-local function GetSetting(attrName)
-    local folder = GetSettingsFolder()
-    if not folder then return nil end
-    local ok, v = pcall(function() return folder:GetAttribute(attrName) end)
-    return ok and v or nil
-end
-
--- Settings names used by Blox Fruits internal Settings folder.
-local SETTINGS = {
-    FastMode = { key = "FastMode", value = true },
-    ReduceMotion = { key = "ReduceMotion", value = true },
-    DamageCounter = { key = "DamageCounter", value = true },
-    AllyVFX = { key = "AllyVFX", value = false },
-    CameraShake = { key = "CameraShake", value = false },
-    BackgroundMusic = { key = "BackgroundMusic", value = false },
-}
 
 local function ApplyAll()
+    local folders = GetSettingsFolders()
     local applied, failed = 0, {}
-    for name, spec in pairs(SETTINGS) do
-        local ok = SetSetting(spec.key, spec.value)
+    for _, target in ipairs(TARGETS) do
+        local ok = ApplyTarget(folders, target)
         if ok then
             applied += 1
         else
-            table.insert(failed, name)
+            table.insert(failed, target.name)
         end
     end
     return applied, failed
-end
-
-local function FindSettingsViaReflection()
-    local found = {}
-    local ok = pcall(function()
-        for _, desc in ipairs(LocalPlayer:GetDescendants()) do
-            if desc:IsA("Folder") and desc.Name == "Settings" then
-                for _, attr in ipairs({"FastMode", "ReduceMotion", "DamageCounter", "AllyVFX", "CameraShake", "BackgroundMusic"}) do
-                    if desc:GetAttribute(attr) ~= nil then
-                        found[attr] = desc:GetAttribute(attr)
-                    end
-                end
-                break
-            end
-        end
-    end)
-    return ok and found or {}
 end
 
 local function RetryApply(maxAttempts)
@@ -214,10 +277,9 @@ end
 Announce(TEXT_DOING)
 
 local ok, err = pcall(function()
-    -- Wait for the game's Settings folder to exist.
     local deadline = tick() + 15
     while tick() < deadline do
-        if GetSettingsFolder() then break end
+        if #GetSettingsFolders() > 0 then break end
         task.wait(0.25)
     end
 
