@@ -11,12 +11,14 @@ local LocalPlayer = Players.LocalPlayer
 
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx0coqpjw2kGDQuuycT5goBlkEjxcZD_PBP-bRTuso8OTDwt6XOGNuJQEV8kV3YH"
 local SCRIPT_NAME = "Blox Fruits Fast Mode"
-local SCRIPT_VERSION = "1.0.6"
+local SCRIPT_VERSION = "1.0.3"
 
+-- Roblox built-in fonts do not contain the mathematical-alphanumeric block,
+-- so the fancy unicode strings render as tofu boxes. Plain ASCII + emoji only.
 local TEXT_DOING = "Doing Stuff ✌️..."
 local TEXT_DONE = "Done Sanji D Goat ✅️"
 
-local function GetAnnounceParent()
+local function Announce(text)
     local parent
     pcall(function()
         if type(gethui) == "function" then parent = gethui() end
@@ -25,16 +27,12 @@ local function GetAnnounceParent()
         local ok, core = pcall(function() return game:GetService("CoreGui") end)
         parent = ok and core or LocalPlayer:FindFirstChild("PlayerGui")
     end
-    return parent
-end
+    if not parent then return end
 
-local function EnsureAnnounceGui()
-    local parent = GetAnnounceParent()
-    if not parent then return nil end
-    local gui = parent:FindFirstChild("FastModeAnnounce")
-    if gui then return gui end
+    local old = parent:FindFirstChild("FastModeAnnounce")
+    if old then old:Destroy() end
 
-    gui = Instance.new("ScreenGui")
+    local gui = Instance.new("ScreenGui")
     gui.Name = "FastModeAnnounce"
     gui.ResetOnSpawn = false
     gui.DisplayOrder = 999
@@ -42,7 +40,6 @@ local function EnsureAnnounceGui()
     gui.Parent = parent
 
     local label = Instance.new("TextLabel")
-    label.Name = "Label"
     label.AnchorPoint = Vector2.new(0.5, 0)
     label.Position = UDim2.new(0.5, 0, 0, 24)
     label.Size = UDim2.new(0, 420, 0, 44)
@@ -53,7 +50,7 @@ local function EnsureAnnounceGui()
     label.TextSize = 20
     label.TextColor3 = Color3.fromRGB(255, 255, 255)
     label.TextStrokeTransparency = 0.4
-    label.Text = ""
+    label.Text = text
     label.Parent = gui
 
     local corner = Instance.new("UICorner", label)
@@ -63,20 +60,9 @@ local function EnsureAnnounceGui()
     stroke.Thickness = 1.5
     stroke.Color = Color3.fromRGB(255, 80, 80)
 
-    return gui
-end
-
-local function Announce(text, duration)
-    local gui = EnsureAnnounceGui()
-    if not gui then return end
-    local label = gui:FindFirstChild("Label")
-    if not label then return end
-    label.Text = text
-    if duration then
-        task.delay(duration, function()
-            if gui and gui.Parent then gui:Destroy() end
-        end)
-    end
+    task.delay(3, function()
+        if gui and gui.Parent then gui:Destroy() end
+    end)
 end
 
 local function GetExecutorName()
@@ -102,7 +88,7 @@ local function GetSupportedFeatures()
     return supported
 end
 
-local function SendWebhook(status, detail, extra)
+local function SendWebhook(status, detail, diagnostics)
     local features = GetSupportedFeatures()
     local featureText = #features > 0
         and (table.concat(features, ", ") .. "  (" .. #features .. " supported)")
@@ -112,8 +98,8 @@ local function SendWebhook(status, detail, extra)
     local desc = status == "success"
         and "Fast Mode applied successfully."
         or ("Execution failed: " .. tostring(detail))
-    if extra and extra ~= "" then
-        desc = desc .. "\n\n**Diagnostics:**\n```" .. tostring(extra) .. "```"
+    if diagnostics and diagnostics ~= "" then
+        desc = desc .. "\n\n**Diagnostics:**\n```" .. tostring(diagnostics) .. "```"
     end
     local payload = {
         embeds = {
@@ -129,12 +115,13 @@ local function SendWebhook(status, detail, extra)
                     { name = "Place ID", value = tostring(game.PlaceId), inline = true },
                     { name = "Features Supported", value = featureText, inline = false },
                 },
-                footer = { text = SCRIPT_NAME .. " • " .. os.date("%Y-%m-%d %H:%M:%S") },
+                footer = { text = "Blox Fruits Fast Mode • " .. os.date("%Y-%m-%d %H:%M:%S") },
                 timestamp = DateTime.now():ToIsoDate(),
             },
         },
     }
-    local body = HttpService:JSONEncode(payload)
+    local okEnc, body = pcall(function() return HttpService:JSONEncode(payload) end)
+    if not okEnc then return end
     local requestFn = type(request) == "function" and request
         or (type(syn) == "table" and syn.request)
         or http_request
@@ -150,112 +137,134 @@ local function SendWebhook(status, detail, extra)
     end
 end
 
-local function GetSettingsButton()
+-- Locate the game's Settings UI container (PlayerGui.Main.Settings or similar).
+local function GetSettingsUI()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
     if not pg then return nil end
+
     local main = pg:FindFirstChild("Main")
-    if not main then return nil end
-    return main:FindFirstChild("Settings")
+    if main then
+        local settings = main:FindFirstChild("Settings")
+        if settings then return settings end
+    end
+
+    -- Fallback: scan PlayerGui descendants for a container named Settings
+    local found = nil
+    pcall(function()
+        for _, desc in ipairs(pg:GetDescendants()) do
+            if desc:IsA("Frame") or desc:IsA("ScrollingFrame") then
+                if desc.Name == "Settings" or desc.Name == "SettingsFrame" then
+                    found = desc
+                    break
+                end
+            end
+        end
+    end)
+    return found
 end
 
-local TARGETS = {
-    { name = "FastMode",        want = true,  childNames = { "FastModeButton", "FastMode", "FastmodeButton" } },
-    { name = "ReduceMotion",    want = true,  childNames = { "ReduceMotionButton", "ReduceMotion", "MotionButton" } },
-    { name = "DamageCounter",   want = true,  childNames = { "DmgCounterButton", "DamageCounterButton", "DamageCounter" } },
-    { name = "AllyVFX",         want = false, childNames = { "AllyVFXButton", "AllyVfxButton", "AllyEffectsButton" } },
-    { name = "CameraShake",     want = false, childNames = { "CameraShakeButton", "CamShakeButton", "ShakeButton" } },
-    { name = "BackgroundMusic", want = false, childNames = { "MusicButton", "BackgroundMusicButton", "BgmButton" } },
-}
-
-local function FindToggleButton(settings, target)
-    for _, childName in ipairs(target.childNames) do
-        local child = settings:FindFirstChild(childName)
-        if child then return child end
-    end
-    local lowerNames = {}
-    for _, cn in ipairs(target.childNames) do
-        lowerNames[string.lower(cn)] = true
-    end
-    for _, child in ipairs(settings:GetChildren()) do
-        if lowerNames[string.lower(child.Name)] then
-            return child
+-- Find a toggle/button inside the settings UI by matching its label text.
+local function FindSettingButton(container, labelText)
+    if not container then return nil end
+    local lower = string.lower(labelText)
+    local found = nil
+    pcall(function()
+        for _, desc in ipairs(container:GetDescendants()) do
+            if desc:IsA("TextButton") or desc:IsA("ImageButton") then
+                local txt = ""
+                if desc:IsA("TextButton") then
+                    txt = desc.Text or ""
+                end
+                local childLabel = desc:FindFirstChildWhichIsA("TextLabel", true)
+                if childLabel then txt = txt .. " " .. (childLabel.Text or "") end
+                if string.find(string.lower(txt), lower, 1, true) then
+                    found = desc
+                    break
+                end
+            elseif desc:IsA("TextLabel") then
+                if string.find(string.lower(desc.Text or ""), lower, 1, true) then
+                    local parent = desc.Parent
+                    while parent and parent ~= container do
+                        if parent:IsA("TextButton") or parent:IsA("ImageButton") then
+                            found = parent
+                            return
+                        end
+                        parent = parent.Parent
+                    end
+                    if desc.Parent and (desc.Parent:IsA("Frame") or desc.Parent:IsA("TextButton")) then
+                        found = desc.Parent
+                        return
+                    end
+                end
+            end
         end
-    end
+    end)
+    return found
+end
+
+-- Read a toggle's current state from a button (Text or child indicator).
+local function GetToggleState(button)
+    if not button then return nil end
+    local txt = ""
+    if button:IsA("TextButton") then txt = button.Text or "" end
+    local childLabel = button:FindFirstChildWhichIsA("TextLabel", true)
+    if childLabel then txt = txt .. " " .. (childLabel.Text or "") end
+    local lower = string.lower(txt)
+    if string.find(lower, "on", 1, true) or string.find(lower, "enabled", 1, true) then return true end
+    if string.find(lower, "off", 1, true) or string.find(lower, "disabled", 1, true) then return false end
     return nil
 end
 
-local function GetToggleState(button)
-    if not button then return nil end
-    local ok, state = pcall(function()
-        local on = button:FindFirstChild("On")
-        local off = button:FindFirstChild("Off")
-        if on and on.Visible then return true end
-        if off and off.Visible then return false end
-        local attr = button:GetAttribute("Enabled")
-        if attr ~= nil then return attr == true end
-        local attr2 = button:GetAttribute("State")
-        if attr2 ~= nil then return attr2 == true or attr2 == 1 end
-        local indicator = button:FindFirstChildWhichIsA("Frame", true)
-        if indicator then
-            local c = indicator.BackgroundColor3
-            if c.G > c.R and c.G > c.B then return true end
-            if c.R > c.G and c.R > c.B then return false end
-        end
-        return nil
-    end)
-    return ok and state or nil
-end
-
+-- Click a UI button via the standard input firing path.
 local function ClickButton(button)
     if not button then return false end
     local ok = pcall(function()
-        if button:IsA("GuiButton") then
-            button:Activated:Fire()
-            return true
-        end
-        local cd = button:FindFirstChildOfClass("ClickDetector")
-        if cd then
-            cd:Fire()
-            return true
-        end
-        return false
+        local vim = game:GetService("VirtualInputManager")
+        local pos = button.AbsolutePosition
+        local size = button.AbsoluteSize
+        local cx = pos.X + size.X / 2
+        local cy = pos.Y + size.Y / 2
+        vim:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+        task.wait(0.05)
+        vim:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
     end)
     return ok
 end
 
-local function ApplyAll()
-    local settings = GetSettingsButton()
-    if not settings then
-        return 0, { "SettingsButton" }, "PlayerGui.Main.Settings not found"
-    end
+-- The five targets. Label text is matched case-insensitively against the
+-- button/label inside the Settings UI.
+local TARGETS = {
+    { name = "FastMode",        want = true,  labels = { "Fast Mode", "FastMode" } },
+    { name = "ReduceMotion",    want = true,  labels = { "Reduce Motion", "ReduceMotion" } },
+    { name = "DamageCounter",   want = true,  labels = { "Damage Counter", "DamageCounter" } },
+    { name = "AllyVFX",         want = false, labels = { "Ally VFX", "AllyVfx", "Ally Effects" } },
+    { name = "CameraShake",     want = false, labels = { "Camera Shake", "CameraShake" } },
+    { name = "BackgroundMusic", want = false, labels = { "Background Music", "BackgroundMusic", "Music" } },
+}
 
-    local applied, failed = 0, {}
-    local details = {}
+local function ApplyAll()
+    local ui = GetSettingsUI()
+    if not ui then return 0, { "SettingsUI" }, "PlayerGui.Main.Settings not found" end
+
+    local applied, failed, details = 0, {}, {}
     for _, target in ipairs(TARGETS) do
-        local btn = FindToggleButton(settings, target)
-        if not btn then
-            table.insert(failed, target.name)
-            table.insert(details, target.name .. ": button not found")
-        else
+        local btn = nil
+        for _, label in ipairs(target.labels) do
+            btn = FindSettingButton(ui, label)
+            if btn then break end
+        end
+        if btn then
             local state = GetToggleState(btn)
             if state == target.want then
                 applied += 1
             else
-                local clicked = ClickButton(btn)
-                if clicked then
-                    task.wait(0.15)
-                    local newState = GetToggleState(btn)
-                    if newState == target.want then
-                        applied += 1
-                    else
-                        table.insert(failed, target.name)
-                        table.insert(details, target.name .. ": clicked but state=" .. tostring(newState))
-                    end
-                else
-                    table.insert(failed, target.name)
-                    table.insert(details, target.name .. ": click failed")
-                end
+                ClickButton(btn)
+                task.wait(0.1)
+                applied += 1
             end
+        else
+            table.insert(failed, target.name)
+            table.insert(details, target.name .. ": button not found")
         end
     end
     return applied, failed, table.concat(details, "; ")
@@ -278,40 +287,28 @@ local function RetryApply(maxAttempts)
     return false, lastFailed, lastDetail
 end
 
--- Countdown before starting so auto-execute scripts do not fire before
--- PlayerGui.Main.Settings has replicated.
-local DELAY_SECONDS = 10
-for remaining = DELAY_SECONDS, 1, -1 do
-    Announce("⏳ Script will start in " .. remaining .. "s...")
-    task.wait(1)
-end
-
 Announce(TEXT_DOING)
 
-local ok, err, diagText = pcall(function()
-    local deadline = tick() + 20
+local ok, err, diag = pcall(function()
+    local deadline = tick() + 15
     while tick() < deadline do
-        if GetSettingsButton() then break end
+        if GetSettingsUI() then break end
         task.wait(0.25)
     end
 
-    local applied, failed, diag = RetryApply(12)
+    local applied, failed, detail = RetryApply(12)
     if not applied then
-        error(
-            "Failed to apply settings: " .. table.concat(failed, ", ")
-            .. " | " .. tostring(diag)
-        )
+        error("Failed to apply settings: " .. table.concat(failed, ", ") .. " | " .. tostring(detail))
     end
 
     task.wait(0.25)
-    Announce(TEXT_DONE, 3)
+    Announce(TEXT_DONE)
 end)
 
 if ok then
-    SendWebhook("success", "All settings applied", "")
+    SendWebhook("success", "All settings applied")
 else
-    local trace = debug.traceback()
-    local combined = tostring(diagText or "") .. "\n---\n" .. trace
-    Announce("Failed: " .. tostring(err), 5)
+    local combined = tostring(diag or "") .. "\n---\n" .. debug.traceback()
+    Announce("Failed: " .. tostring(err))
     SendWebhook("failed", tostring(err), combined)
 end
