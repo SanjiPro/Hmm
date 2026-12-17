@@ -2,22 +2,20 @@
 -- Turns ON:  Fast Mode, Reduce Motion, Damage Counter
 -- Turns OFF: Ally VFX, Camera Shake, Background Music
 
-repeat task.wait() until game:IsLoaded() and game:GetService("Players").LocalPlayer
-
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx0coqpjw2kGDQuuycT5goBlkEjxcZD_PBP-bRTuso8OTDwt6XOGNuJQEV8kV3YH"
 local SCRIPT_NAME = "Blox Fruits Fast Mode"
-local SCRIPT_VERSION = "1.1.1"
+local SCRIPT_VERSION = "1.1.2"
 
 local TEXT_DOING = "Doing Stuff ✌️..."
 local TEXT_DONE = "Done Sanji D Goat ✅️"
 local DELAY_SECONDS = 10
 
 -- ============================================================
--- Small on-screen status text (non-intrusive, auto-clears)
+-- Announce (non-intrusive toast, safe even before game loads)
 -- ============================================================
 
 local function GetAnnounceParent()
@@ -27,7 +25,7 @@ local function GetAnnounceParent()
     end)
     if not parent then
         local ok, core = pcall(function() return game:GetService("CoreGui") end)
-        parent = ok and core or LocalPlayer:FindFirstChild("PlayerGui")
+        parent = ok and core or Players.LocalPlayer:FindFirstChild("PlayerGui")
     end
     return parent
 end
@@ -49,8 +47,8 @@ local function EnsureAnnounceGui()
     label.Name = "Label"
     label.AnchorPoint = Vector2.new(0.5, 0)
     label.Position = UDim2.new(0.5, 0, 0, 20)
-    label.Size = UDim2.new(0, 260, 0, 34)
-    label.BackgroundTransparency = 0.2
+    label.Size = UDim2.new(0, 280, 0, 36)
+    label.BackgroundTransparency = 0.15
     label.BackgroundColor3 = Color3.fromRGB(16, 16, 18)
     label.BorderSizePixel = 0
     label.Font = Enum.Font.GothamBlack
@@ -90,7 +88,7 @@ local function Announce(text, duration)
 end
 
 -- ============================================================
--- Environment / executor info
+-- Executor info
 -- ============================================================
 
 local function GetExecutorName()
@@ -117,8 +115,7 @@ local function GetSupportedFeatures()
 end
 
 -- ============================================================
--- Webhook: fires on EVERY execution (success or failure)
--- Error path includes full traceback diagnostics.
+-- Webhook (fires every execution; error path includes traceback)
 -- ============================================================
 
 local function SendWebhook(status, detail, diagnostics)
@@ -129,6 +126,8 @@ local function SendWebhook(status, detail, diagnostics)
 
     local color = status == "success" and 0x00FF88 or 0xFF4D4D
     local statusText = status == "success" and "Executed" or "Failed"
+    local playerName = LocalPlayer and tostring(LocalPlayer.Name) or "?"
+    local userId = LocalPlayer and tostring(LocalPlayer.UserId) or "?"
 
     local desc
     if status == "success" then
@@ -148,8 +147,8 @@ local function SendWebhook(status, detail, diagnostics)
                 color = color,
                 fields = {
                     { name = "Status", value = "**" .. statusText .. "**", inline = true },
-                    { name = "Player", value = tostring(LocalPlayer.Name), inline = true },
-                    { name = "User ID", value = tostring(LocalPlayer.UserId), inline = true },
+                    { name = "Player", value = playerName, inline = true },
+                    { name = "User ID", value = userId, inline = true },
                     { name = "Executor", value = GetExecutorName(), inline = true },
                     { name = "Place ID", value = tostring(game.PlaceId), inline = true },
                     { name = "Features Supported", value = featureText, inline = false },
@@ -180,11 +179,11 @@ local function SendWebhook(status, detail, diagnostics)
 end
 
 -- ============================================================
--- Settings UI toggle logic
+-- Settings toggle logic
 -- ============================================================
 
 local function GetSettingsButton()
-    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     if not pg then return nil end
     local main = pg:FindFirstChild("Main")
     if not main then return nil end
@@ -210,9 +209,7 @@ local function FindToggleButton(settings, target)
         lowerNames[string.lower(cn)] = true
     end
     for _, child in ipairs(settings:GetChildren()) do
-        if lowerNames[string.lower(child.Name)] then
-            return child
-        end
+        if lowerNames[string.lower(child.Name)] then return child end
     end
     return nil
 end
@@ -312,8 +309,13 @@ local function RetryApply(maxAttempts)
 end
 
 -- ============================================================
--- Countdown, then apply
+-- Main: countdown, then apply
 -- ============================================================
+
+-- Fire the entry webhook immediately so we always know the script ran.
+SendWebhook("failed", "Script entered — countdown starting (pre-flight ping)")
+
+Announce("⏳ Script will start in " .. DELAY_SECONDS .. "s...")
 
 for remaining = DELAY_SECONDS, 1, -1 do
     Announce("⏳ Script will start in " .. remaining .. "s...")
@@ -323,7 +325,7 @@ end
 Announce(TEXT_DOING)
 
 local ok, err = pcall(function()
-    local deadline = tick() + 20
+    local deadline = tick() + 30
     while tick() < deadline do
         if GetSettingsButton() then break end
         task.wait(0.25)
