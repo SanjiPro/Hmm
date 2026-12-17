@@ -11,10 +11,8 @@ local LocalPlayer = Players.LocalPlayer
 
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx0coqpjw2kGDQuuycT5goBlkEjxcZD_PBP-bRTuso8OTDwt6XOGNuJQEV8kV3YH"
 local SCRIPT_NAME = "Blox Fruits Fast Mode"
-local SCRIPT_VERSION = "1.0.3"
+local SCRIPT_VERSION = "1.0.7"
 
--- Roblox built-in fonts do not contain the mathematical-alphanumeric block,
--- so the fancy unicode strings render as tofu boxes. Plain ASCII + emoji only.
 local TEXT_DOING = "Doing Stuff ✌️..."
 local TEXT_DONE = "Done Sanji D Goat ✅️"
 
@@ -137,7 +135,8 @@ local function SendWebhook(status, detail, diagnostics)
     end
 end
 
--- Locate the game's Settings UI container (PlayerGui.Main.Settings or similar).
+-- Settings is an ImageButton/Frame directly under Main. Do NOT filter by
+-- IsA("Frame") — that was why the old lookup failed on current builds.
 local function GetSettingsUI()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
     if not pg then return nil end
@@ -148,63 +147,97 @@ local function GetSettingsUI()
         if settings then return settings end
     end
 
-    -- Fallback: scan PlayerGui descendants for a container named Settings
+    -- Fallback: any direct child of Main whose name is Settings
+    if main then
+        for _, child in ipairs(main:GetChildren()) do
+            if child.Name == "Settings" or child.Name == "SettingsFrame" then
+                return child
+            end
+        end
+    end
+
+    -- Last resort: scan PlayerGui descendants (any class)
     local found = nil
     pcall(function()
         for _, desc in ipairs(pg:GetDescendants()) do
-            if desc:IsA("Frame") or desc:IsA("ScrollingFrame") then
-                if desc.Name == "Settings" or desc.Name == "SettingsFrame" then
-                    found = desc
-                    break
-                end
+            if desc.Name == "Settings" or desc.Name == "SettingsFrame" then
+                found = desc
+                break
             end
         end
     end)
     return found
 end
 
--- Find a toggle/button inside the settings UI by matching its label text.
-local function FindSettingButton(container, labelText)
+-- Find a toggle/button inside Settings by child name first, label text second.
+local function FindSettingButton(container, target)
     if not container then return nil end
-    local lower = string.lower(labelText)
-    local found = nil
-    pcall(function()
-        for _, desc in ipairs(container:GetDescendants()) do
-            if desc:IsA("TextButton") or desc:IsA("ImageButton") then
-                local txt = ""
-                if desc:IsA("TextButton") then
-                    txt = desc.Text or ""
-                end
-                local childLabel = desc:FindFirstChildWhichIsA("TextLabel", true)
-                if childLabel then txt = txt .. " " .. (childLabel.Text or "") end
-                if string.find(string.lower(txt), lower, 1, true) then
-                    found = desc
-                    break
-                end
-            elseif desc:IsA("TextLabel") then
-                if string.find(string.lower(desc.Text or ""), lower, 1, true) then
-                    local parent = desc.Parent
-                    while parent and parent ~= container do
-                        if parent:IsA("TextButton") or parent:IsA("ImageButton") then
-                            found = parent
-                            return
-                        end
-                        parent = parent.Parent
-                    end
-                    if desc.Parent and (desc.Parent:IsA("Frame") or desc.Parent:IsA("TextButton")) then
-                        found = desc.Parent
+
+    -- 1. Direct child name match (the real toggle buttons are named *Button)
+    for _, childName in ipairs(target.childNames or {}) do
+        local c = container:FindFirstChild(childName)
+        if c then return c end
+    end
+    -- 2. Case-insensitive direct child scan
+    local lowers = {}
+    for _, cn in ipairs(target.childNames or {}) do lowers[string.lower(cn)] = true end
+    for _, child in ipairs(container:GetChildren()) do
+        if lowers[string.lower(child.Name)] then return child end
+    end
+
+    -- 3. Descendant scan by label text (older builds / different layouts)
+    for _, labelText in ipairs(target.labels or {}) do
+        local lower = string.lower(labelText)
+        local found = nil
+        pcall(function()
+            for _, desc in ipairs(container:GetDescendants()) do
+                if desc:IsA("TextButton") or desc:IsA("ImageButton") then
+                    local txt = ""
+                    if desc:IsA("TextButton") then txt = desc.Text or "" end
+                    local childLabel = desc:FindFirstChildWhichIsA("TextLabel", true)
+                    if childLabel then txt = txt .. " " .. (childLabel.Text or "") end
+                    if string.find(string.lower(txt), lower, 1, true) then
+                        found = desc
                         return
                     end
+                elseif desc:IsA("TextLabel") then
+                    if string.find(string.lower(desc.Text or ""), lower, 1, true) then
+                        local p = desc.Parent
+                        while p and p ~= container do
+                            if p:IsA("TextButton") or p:IsA("ImageButton") then
+                                found = p
+                                return
+                            end
+                            p = p.Parent
+                        end
+                        if desc.Parent and (desc.Parent:IsA("Frame") or desc.Parent:IsA("TextButton")) then
+                            found = desc.Parent
+                            return
+                        end
+                    end
                 end
             end
-        end
-    end)
-    return found
+        end)
+        if found then return found end
+    end
+
+    return nil
 end
 
--- Read a toggle's current state from a button (Text or child indicator).
 local function GetToggleState(button)
     if not button then return nil end
+    local ok, state = pcall(function()
+        local on = button:FindFirstChild("On")
+        local off = button:FindFirstChild("Off")
+        if on and on.Visible then return true end
+        if off and off.Visible then return false end
+        local a1 = button:GetAttribute("Enabled")
+        if a1 ~= nil then return a1 == true end
+        local a2 = button:GetAttribute("State")
+        if a2 ~= nil then return a2 == true or a2 == 1 end
+    end)
+    if ok and state ~= nil then return state end
+
     local txt = ""
     if button:IsA("TextButton") then txt = button.Text or "" end
     local childLabel = button:FindFirstChildWhichIsA("TextLabel", true)
@@ -215,7 +248,6 @@ local function GetToggleState(button)
     return nil
 end
 
--- Click a UI button via the standard input firing path.
 local function ClickButton(button)
     if not button then return false end
     local ok = pcall(function()
@@ -231,28 +263,24 @@ local function ClickButton(button)
     return ok
 end
 
--- The five targets. Label text is matched case-insensitively against the
--- button/label inside the Settings UI.
 local TARGETS = {
-    { name = "FastMode",        want = true,  labels = { "Fast Mode", "FastMode" } },
-    { name = "ReduceMotion",    want = true,  labels = { "Reduce Motion", "ReduceMotion" } },
-    { name = "DamageCounter",   want = true,  labels = { "Damage Counter", "DamageCounter" } },
-    { name = "AllyVFX",         want = false, labels = { "Ally VFX", "AllyVfx", "Ally Effects" } },
-    { name = "CameraShake",     want = false, labels = { "Camera Shake", "CameraShake" } },
-    { name = "BackgroundMusic", want = false, labels = { "Background Music", "BackgroundMusic", "Music" } },
+    { name = "FastMode",        want = true,  childNames = { "FastModeButton", "FastmodeButton", "FastMode" },          labels = { "Fast Mode", "FastMode" } },
+    { name = "ReduceMotion",    want = true,  childNames = { "ReduceMotionButton", "MotionButton", "ReduceMotion" },    labels = { "Reduce Motion", "ReduceMotion" } },
+    { name = "DamageCounter",   want = true,  childNames = { "DmgCounterButton", "DamageCounterButton", "DamageCounter" }, labels = { "Damage Counter", "DamageCounter" } },
+    { name = "AllyVFX",         want = false, childNames = { "AllyVFXButton", "AllyVfxButton", "AllyEffectsButton" },   labels = { "Ally VFX", "AllyVfx", "Ally Effects" } },
+    { name = "CameraShake",     want = false, childNames = { "CameraShakeButton", "CamShakeButton", "ShakeButton" },    labels = { "Camera Shake", "CameraShake" } },
+    { name = "BackgroundMusic", want = false, childNames = { "MusicButton", "BackgroundMusicButton", "BgmButton" },     labels = { "Background Music", "BackgroundMusic", "Music" } },
 }
 
 local function ApplyAll()
     local ui = GetSettingsUI()
-    if not ui then return 0, { "SettingsUI" }, "PlayerGui.Main.Settings not found" end
+    if not ui then
+        return 0, { "SettingsUI" }, "PlayerGui.Main.Settings not found"
+    end
 
     local applied, failed, details = 0, {}, {}
     for _, target in ipairs(TARGETS) do
-        local btn = nil
-        for _, label in ipairs(target.labels) do
-            btn = FindSettingButton(ui, label)
-            if btn then break end
-        end
+        local btn = FindSettingButton(ui, target)
         if btn then
             local state = GetToggleState(btn)
             if state == target.want then
