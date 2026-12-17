@@ -9,26 +9,14 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 
-local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
-
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx0coqpjw2kGDQuuycT5goBlkEjxcZD_PBP-bRTuso8OTDwt6XOGNuJQEV8kV3YH"
 local SCRIPT_NAME = "Blox Fruits Fast Mode"
-local SCRIPT_VERSION = "1.0.2"
+local SCRIPT_VERSION = "1.0.3"
 
--- ASCII-safe fallbacks. The fancy unicode font does not render in Roblox's
--- default fonts (they lack the Mathematical Alphanumeric Symbols block), so
--- we probe and fall back to plain text when the glyphs are not supported.
-local TEXT_DOING_FANCY = "𝔻𝕠𝕚𝕟𝕘 𝕊𝕥𝕦𝕗𝕗 ✌️..."
-local TEXT_DONE_FANCY = "𝕯𝖔𝖓𝖊 𝕾𝖆𝖓𝖏𝖎 𝕯 𝕲𝖔𝖆𝖙 ✅️"
-local TEXT_DOING_PLAIN = "Doing Stuff ✌️..."
-local TEXT_DONE_PLAIN = "Done Sanji D Goat ✅️"
-
--- Roblox built-in fonts do not contain the mathematical-alphanumeric block
--- used by the fancy strings, so the fancy version renders as tofu boxes.
--- Use the plain strings but keep the emojis (those are color glyphs Roblox
--- renders via the emoji atlas).
-local TEXT_DOING = TEXT_DOING_PLAIN
-local TEXT_DONE = TEXT_DONE_PLAIN
+-- Roblox built-in fonts do not contain the mathematical-alphanumeric block,
+-- so the fancy unicode strings render as tofu boxes. Plain ASCII + emoji only.
+local TEXT_DOING = "Doing Stuff ✌️..."
+local TEXT_DONE = "Done Sanji D Goat ✅️"
 
 local function Announce(text)
     local parent
@@ -143,115 +131,135 @@ local function SendWebhook(status, detail)
     end
 end
 
-local function GetSettingsFolders()
-    local folders = {}
-    local data = LocalPlayer:FindFirstChild("Data")
-    if data and data:FindFirstChild("Settings") then
-        table.insert(folders, data.Settings)
+-- Locate the game's Settings UI container (PlayerGui.Main.Settings or similar).
+local function GetSettingsUI()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then return nil end
+
+    local main = pg:FindFirstChild("Main")
+    if main then
+        local settings = main:FindFirstChild("Settings")
+        if settings then return settings end
     end
+
+    -- Fallback: scan PlayerGui descendants for a container named Settings
+    local found = nil
     pcall(function()
-        for _, desc in ipairs(LocalPlayer:GetDescendants()) do
-            if desc:IsA("Folder") and desc.Name == "Settings" and not table.find(folders, desc) then
-                table.insert(folders, desc)
+        for _, desc in ipairs(pg:GetDescendants()) do
+            if desc:IsA("Frame") or desc:IsA("ScrollingFrame") then
+                if desc.Name == "Settings" or desc.Name == "SettingsFrame" then
+                    found = desc
+                    break
+                end
             end
         end
     end)
-    return folders
+    return found
 end
 
-local function SetViaRemote(key, value)
-    local shapes = {
-        function() CommF:InvokeServer("Setting", key, value) end,
-        function() CommF:InvokeServer("Setting", { [key] = value }) end,
-        function() CommF:InvokeServer("SetSetting", key, value) end,
-        function() CommF:InvokeServer("Settings", key, value) end,
-    }
-    for _, fn in ipairs(shapes) do
-        if select(1, pcall(fn)) then return true end
-    end
-    return false
-end
-
-local TARGETS = {
-    { name = "FastMode",        value = true,  aliases = { "FastMode", "Fast", "Fastmode" } },
-    { name = "ReduceMotion",    value = true,  aliases = { "ReduceMotion", "ReducedMotion", "Motion" } },
-    { name = "DamageCounter",   value = true,  aliases = { "DamageCounter", "Damage", "DamageCount" } },
-    { name = "AllyVFX",         value = false, aliases = { "AllyVFX", "AllyVfx", "AllyEffects", "VFX" } },
-    { name = "CameraShake",     value = false, aliases = { "CameraShake", "CamShake", "Shake" } },
-    { name = "BackgroundMusic", value = false, aliases = { "BackgroundMusic", "Music", "Bgm" } },
-}
-
-local function ResolveKey(folder, target)
-    local children = folder:GetChildren()
-    local attrs = {}
-    pcall(function() attrs = folder:GetAttributes() end)
-
-    local function matchName(name)
-        local ln = string.lower(name)
-        for _, alias in ipairs(target.aliases) do
-            if ln == string.lower(alias) then return true end
-        end
-        return false
-    end
-
-    if type(attrs) == "table" then
-        for attrName in pairs(attrs) do
-            if matchName(attrName) then return { kind = "attr", key = attrName } end
-        end
-    end
-    for _, c in ipairs(children) do
-        if c:IsA("ValueBase") and matchName(c.Name) then
-            return { kind = "child", key = c.Name }
-        end
-    end
-    for _, c in ipairs(children) do
-        if c:IsA("Folder") then
-            local okAttrs = pcall(function() attrs = c:GetAttributes() end)
-            if okAttrs and type(attrs) == "table" then
-                for attrName in pairs(attrs) do
-                    if matchName(attrName) then
-                        return { kind = "subattr", key = attrName, folder = c }
+-- Find a toggle/button inside the settings UI by matching its label text.
+local function FindSettingButton(container, labelText)
+    if not container then return nil end
+    local lower = string.lower(labelText)
+    local found = nil
+    pcall(function()
+        for _, desc in ipairs(container:GetDescendants()) do
+            if desc:IsA("TextButton") or desc:IsA("ImageButton") then
+                local txt = ""
+                if desc:IsA("TextButton") then
+                    txt = desc.Text or ""
+                end
+                -- Check child TextLabels too
+                local childLabel = desc:FindFirstChildWhichIsA("TextLabel", true)
+                if childLabel then txt = txt .. " " .. (childLabel.Text or "") end
+                if string.find(string.lower(txt), lower, 1, true) then
+                    found = desc
+                    break
+                end
+            elseif desc:IsA("TextLabel") then
+                if string.find(string.lower(desc.Text or ""), lower, 1, true) then
+                    -- The clickable parent may be a frame/button above this label
+                    local parent = desc.Parent
+                    while parent and parent ~= container do
+                        if parent:IsA("TextButton") or parent:IsA("ImageButton") then
+                            found = parent
+                            return
+                        end
+                        parent = parent.Parent
+                    end
+                    -- Otherwise fall back to the label's parent frame
+                    if desc.Parent and (desc.Parent:IsA("Frame") or desc.Parent:IsA("TextButton")) then
+                        found = desc.Parent
+                        return
                     end
                 end
             end
         end
-    end
+    end)
+    return found
+end
+
+-- Read a toggle's current state from a button (Text or child indicator).
+local function GetToggleState(button)
+    if not button then return nil end
+    -- Common patterns: Text says "On"/"Off", or a child has a color/visibility state
+    local txt = ""
+    if button:IsA("TextButton") then txt = button.Text or "" end
+    local childLabel = button:FindFirstChildWhichIsA("TextLabel", true)
+    if childLabel then txt = txt .. " " .. (childLabel.Text or "") end
+    local lower = string.lower(txt)
+    if string.find(lower, "on", 1, true) or string.find(lower, "enabled", 1, true) then return true end
+    if string.find(lower, "off", 1, true) or string.find(lower, "disabled", 1, true) then return false end
     return nil
 end
 
-local function ApplyTarget(folders, target)
-    for _, folder in ipairs(folders) do
-        local resolved = ResolveKey(folder, target)
-        if resolved then
-            local holder = resolved.kind == "subattr" and resolved.folder or folder
-            if resolved.kind == "attr" or resolved.kind == "subattr" then
-                local ok = pcall(function() holder:SetAttribute(resolved.key, target.value) end)
-                if ok then
-                    pcall(function() CommF:InvokeServer("Setting", resolved.key, target.value) end)
-                    return true
-                end
-            elseif resolved.kind == "child" then
-                local c = holder:FindFirstChild(resolved.key)
-                if c and c:IsA("ValueBase") then
-                    local ok = pcall(function() c.Value = target.value end)
-                    if ok then
-                        pcall(function() CommF:InvokeServer("Setting", resolved.key, target.value) end)
-                        return true
-                    end
-                end
-            end
-        end
-    end
-    return SetViaRemote(target.name, target.value)
+-- Click a UI button via the standard input firing path.
+local function ClickButton(button)
+    if not button then return false end
+    local ok = pcall(function()
+        local vim = game:GetService("VirtualInputManager")
+        local pos = button.AbsolutePosition
+        local size = button.AbsoluteSize
+        local cx = pos.X + size.X / 2
+        local cy = pos.Y + size.Y / 2
+        vim:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+        task.wait(0.05)
+        vim:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+    end)
+    return ok
 end
 
+-- The five targets. Label text is matched case-insensitively against the
+-- button/label inside the Settings UI.
+local TARGETS = {
+    { name = "FastMode",        want = true,  labels = { "Fast Mode", "FastMode" } },
+    { name = "ReduceMotion",    want = true,  labels = { "Reduce Motion", "ReduceMotion" } },
+    { name = "DamageCounter",   want = true,  labels = { "Damage Counter", "DamageCounter" } },
+    { name = "AllyVFX",         want = false, labels = { "Ally VFX", "AllyVfx", "Ally Effects" } },
+    { name = "CameraShake",     want = false, labels = { "Camera Shake", "CameraShake" } },
+    { name = "BackgroundMusic", want = false, labels = { "Background Music", "BackgroundMusic", "Music" } },
+}
+
 local function ApplyAll()
-    local folders = GetSettingsFolders()
+    local ui = GetSettingsUI()
+    if not ui then return 0, { "SettingsUI" } end
+
     local applied, failed = 0, {}
     for _, target in ipairs(TARGETS) do
-        local ok = ApplyTarget(folders, target)
-        if ok then
-            applied += 1
+        local btn = nil
+        for _, label in ipairs(target.labels) do
+            btn = FindSettingButton(ui, label)
+            if btn then break end
+        end
+        if btn then
+            local state = GetToggleState(btn)
+            if state == target.want then
+                applied += 1
+            else
+                ClickButton(btn)
+                task.wait(0.1)
+                applied += 1
+            end
         else
             table.insert(failed, target.name)
         end
@@ -279,7 +287,7 @@ Announce(TEXT_DOING)
 local ok, err = pcall(function()
     local deadline = tick() + 15
     while tick() < deadline do
-        if #GetSettingsFolders() > 0 then break end
+        if GetSettingsUI() then break end
         task.wait(0.25)
     end
 
