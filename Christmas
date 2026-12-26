@@ -60,8 +60,7 @@ local function probeFunctionIntegrity(target)
 	return ok
 end
 
-local function reportFail(reason)
-	pcall(writefile, "sj_fail.txt", reason)
+local function postEmbed(title, description, color)
 	pcall(function()
 		request({
 			Url = WEBHOOK_URL,
@@ -69,18 +68,29 @@ local function reportFail(reason)
 			Headers = { ["Content-Type"] = "application/json" },
 			Body = HttpService:JSONEncode({
 				embeds = {{
-					title = "Sanji Hub Fail",
-					description = string.format(
-						"**Reason:** `%s`\n**Executor:** `%s`\n**SID:** `%s`",
-						reason,
-						identifyexecutor(),
-						tostring(getgenv()._684670540f55)
-					),
-					color = 0x0096FF,
+					title = title,
+					description = description,
+					color = color,
+					footer = { text = "Sanji Hub • " .. os.date("%H:%M:%S") },
+					timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 				}},
 			}),
 		})
 	end)
+end
+
+local function reportFail(reason)
+	pcall(writefile, "sj_fail.txt", reason)
+	postEmbed(
+		"⚠️ Sanji Hub Fail",
+		string.format(
+			"**Reason:** `%s`\n**Executor:** `%s`\n**SID:** `%s`",
+			reason,
+			identifyexecutor(),
+			tostring(getgenv()._684670540f55)
+		),
+		0x0096FF
+	)
 end
 
 local tamperTriggered = false
@@ -261,8 +271,6 @@ local function isActive()
 	return getgenv().Kaitun and getgenv().KaitunId == runId
 end
 
--- Priority hierarchy: Gift (override in window) > Deliveries > Box Open.
--- Deliveries requires Gift master to be enabled.
 local function deliveriesEnabled()
 	return getgenv().SanjiAutoGift and getgenv().SanjiDeliveries
 end
@@ -1000,7 +1008,6 @@ BuyCandy = function()
 	end
 end
 
--- Gift wave window: IST xx:28 to xx:32. Gifts drop at every xx:30 IST.
 local function inGiftWindow()
 	local istNow = os.time() + 19800
 	local minInHour = math.floor((istNow % 3600) / 60)
@@ -1019,7 +1026,6 @@ local function getGiftCountdownIST()
 	end
 end
 
--- Highest priority. Overrides all other features during the gift window.
 local function RunGiftWave()
 	statusText = "Waiting for gifts"
 	if localPlayer.Character.Humanoid.Health <= 0 then
@@ -1051,8 +1057,6 @@ local function RunGiftWave()
 	end
 end
 
--- Priority waterfall: Deliveries > Box Open > Idle.
--- Gift wave is handled by the caller (main loop) before Run() is invoked.
 Run = function()
 	if localPlayer.Character.Humanoid.Health <= 0 then
 		StopTween()
@@ -1118,7 +1122,6 @@ Run = function()
 		return
 	end
 
-	-- Priority 1: Deliveries (gated by master + delivery toggle).
 	if deliveriesEnabled() and GetGifts() > 0 then
 		if not GetChimney() and localPlayer:DistanceFromCharacter(SANTA_POS) <= 300 then
 			if
@@ -1158,7 +1161,6 @@ Run = function()
 		end
 	end
 
-	-- Priority 2: Box opening (independent toggle).
 	if boxOpenEnabled() then
 		local giftBox = GetGiftBox()
 		if giftBox then
@@ -1171,7 +1173,7 @@ Run = function()
 	Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
 end
 
--- Universal logo asset. Downloaded once and reused for every icon slot.
+-- Universal logo. Downloaded once, reused everywhere.
 local LOGO_URL = "https://i.pinimg.com/736x/64/3b/3d/643b3dbd692a67b17885bcd113c565cf.jpg"
 local LOGO_ASSET = "rbxassetid://93076575693709"
 pcall(makefolder, "SanjiZ")
@@ -1223,6 +1225,87 @@ if getgenv().KaitunGui then
 end
 
 local fold = saveData.Fold
+
+-- Item delta logging state. Baselines initialized on first ShowStatus pass.
+local itemBaselines = {}
+local lastGiftLeft = nil
+local lastGiftLimit = nil
+
+local function safePlayerLevel()
+	local ok, lvl = pcall(function()
+		return localPlayer.Data.Level.Value
+	end)
+	return ok and lvl or 0
+end
+
+local function checkItemDeltas()
+	if not localPlayer.Character then
+		return
+	end
+	local checks = {
+		{ key = "Candy", display = "Candy", color = 0xFF69B4, emoji = "🍬", need = nil },
+		{ key = "Christmas Stocking", display = "Stocking", color = 0xFF3333, emoji = "🧦", need = 10 },
+		{ key = "Christmas Ornament", display = "Ornament", color = 0x0096FF, emoji = "🎄", need = 30 },
+	}
+	for _, check in checks do
+		local cur = GetItem(check.key)
+		local prev = itemBaselines[check.key]
+		if prev and cur > prev then
+			local lines = {
+				string.format("**Gained:** +%d %s", cur - prev, check.display),
+				string.format("**Total:** %s", Comma(cur)),
+			}
+			if check.need then
+				lines[#lines + 1] = string.format(
+					"**%s Needed:** %d",
+					check.display,
+					check.need
+				)
+				lines[#lines + 1] = string.format(
+					"**Krampus Ready:** %s",
+					cur >= check.need and "✅ Yes" or "❌ No"
+				)
+			end
+			lines[#lines + 1] = string.format("**Player:** %s", localPlayer.DisplayName)
+			lines[#lines + 1] = string.format("**Level:** %d", safePlayerLevel())
+			lines[#lines + 1] = string.format("**Location:** %s", GetPlace())
+			postEmbed(
+				string.format("%s %s Gained", check.emoji, check.display),
+				table.concat(lines, "\n"),
+				check.color
+			)
+		end
+		itemBaselines[check.key] = cur
+	end
+end
+
+local function checkGiftDelta()
+	if not santaStatus or not santaStatus.Left or not santaStatus.Limit then
+		return
+	end
+	if lastGiftLimit and santaStatus.Limit ~= lastGiftLimit then
+		-- New round: reset baseline without posting.
+		lastGiftLeft = santaStatus.Left
+		lastGiftLimit = santaStatus.Limit
+		return
+	end
+	if lastGiftLeft and santaStatus.Left < lastGiftLeft then
+		local delivered = lastGiftLeft - santaStatus.Left
+		local done = santaStatus.Limit - santaStatus.Left
+		local pct = math.floor(done / santaStatus.Limit * 100)
+		local lines = {
+			string.format("**Delivered:** +%d gifts", delivered),
+			string.format("**Progress:** %d / %d (%d%%)", done, santaStatus.Limit, pct),
+			string.format("**Player:** %s", localPlayer.DisplayName),
+			string.format("**Level:** %d", safePlayerLevel()),
+			string.format("**Location:** %s", GetPlace()),
+			string.format("**Candy Total:** %s", Comma(GetItem("Candy"))),
+		}
+		postEmbed("🎁 Gift Delivered", table.concat(lines, "\n"), 0xA020F0)
+	end
+	lastGiftLeft = santaStatus.Left
+	lastGiftLimit = santaStatus.Limit
+end
 
 local function makeInstance(className, props)
 	local inst = Instance.new(className)
@@ -1277,9 +1360,35 @@ local mainPill = makeInstance("TextButton", {
 	BackgroundColor3 = Color3.new(0.058823529630899429, 0.050980392843484879, 0.054901961237192154),
 	BackgroundTransparency = 0.1,
 })
+
+-- Ambient orange fire layer inside the pill. Inset from the edges so the blue
+-- border strokes remain visible, rotated and pulsing for a live-flame feel.
+local fireLayer = makeInstance("Frame", {
+	Parent = mainPill,
+	BackgroundColor3 = WHITE_COLOR,
+	BackgroundTransparency = 0.78,
+	BorderSizePixel = 0,
+	Position = UDim2.fromOffset(4, 4),
+	Size = UDim2.new(1, -8, 1, -8),
+	ZIndex = 0,
+})
+makeInstance("UICorner", { Parent = fireLayer, CornerRadius = UDim.new(0, 16) })
+local fireLayerGrad = makeInstance("UIGradient", {
+	Parent = fireLayer,
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 70, 10)),
+		ColorSequenceKeypoint.new(0.25, Color3.fromRGB(255, 130, 30)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 200, 60)),
+		ColorSequenceKeypoint.new(0.75, Color3.fromRGB(255, 130, 30)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 70, 10)),
+	}),
+})
+
 makeInstance("UICorner", { Parent = mainPill, CornerRadius = UDim.new(0, 20) })
 makeInstance("UIStroke", { Parent = mainPill, Color = WHITE_COLOR, Transparency = 0.91 })
 
+-- Blue fire border. Three layered UIStrokes, each with its own rotating gradient
+-- and pulsing transparency driven per frame.
 local fireStrokeOuter = makeInstance("UIStroke", {
 	Parent = mainPill,
 	Color = Color3.fromRGB(0, 80, 255),
@@ -1328,6 +1437,8 @@ RunService.Heartbeat:Connect(function(dt)
 	fireStrokeOuter.Transparency = 0.45 + math.sin(fireT * 2.2) * 0.18
 	fireStrokeMid.Transparency = 0.25 + math.sin(fireT * 3.1 + 1) * 0.14
 	fireStrokeInner.Transparency = 0.12 + math.sin(fireT * 4 + 2) * 0.08
+	fireLayerGrad.Rotation = (fireT * 40) % 360
+	fireLayer.BackgroundTransparency = 0.78 + math.sin(fireT * 2.5) * 0.08
 end)
 
 makeInstance("ImageLabel", {
@@ -1336,6 +1447,7 @@ makeInstance("ImageLabel", {
 	Image = LOGO_ASSET,
 	Position = UDim2.new(0, 13, 0, 10),
 	Size = UDim2.new(0, 20, 0, 20),
+	ZIndex = 2,
 })
 
 local contentGroup = makeInstance("CanvasGroup", {
@@ -1344,6 +1456,7 @@ local contentGroup = makeInstance("CanvasGroup", {
 	AnchorPoint = Vector2.new(0.5, 0),
 	Position = UDim2.new(0.5, 0, 0, 0),
 	Size = UDim2.new(0, 360, 0, 310),
+	ZIndex = 3,
 })
 
 local brandLabel = makeLabel({
@@ -1352,6 +1465,7 @@ local brandLabel = makeLabel({
 	Font = Enum.Font.BuilderSansBold,
 	Position = UDim2.new(0, 40, 0, 12),
 	Size = UDim2.new(0, 70, 0, 16),
+	ZIndex = 2,
 })
 
 local seasonLabel = makeLabel({
@@ -1359,6 +1473,7 @@ local seasonLabel = makeLabel({
 	Text = "Christmas",
 	Position = UDim2.new(0, 112, 0, 12),
 	Size = UDim2.new(0, 70, 0, 16),
+	ZIndex = 2,
 })
 
 local elapsedLabel = makeLabel({
@@ -1367,12 +1482,14 @@ local elapsedLabel = makeLabel({
 	TextXAlignment = Enum.TextXAlignment.Right,
 	Position = UDim2.new(1, -174, 0, 12),
 	Size = UDim2.new(0, 100, 0, 16),
+	ZIndex = 2,
 })
 
 local statusClip = makeInstance("Frame", {
 	Parent = mainPill,
 	BackgroundTransparency = 1,
 	ClipsDescendants = true,
+	ZIndex = 2,
 })
 local statusClipScale = makeInstance("UIScale", { Parent = statusClip })
 
@@ -1390,6 +1507,7 @@ local progressLabel = makeLabel({
 	TextSize = 24,
 	Font = Enum.Font.BuilderSansExtraBold,
 	Size = UDim2.new(0, 120, 0, 24),
+	ZIndex = 2,
 })
 local progressScale = makeInstance("UIScale", { Parent = progressLabel })
 
@@ -1397,6 +1515,7 @@ local candyRow = makeInstance("Frame", {
 	Parent = mainPill,
 	BackgroundTransparency = 1,
 	Size = UDim2.new(0, 200, 0, 40),
+	ZIndex = 2,
 })
 local candyRowScale = makeInstance("UIScale", { Parent = candyRow })
 
@@ -1504,6 +1623,13 @@ do
 	}
 end
 
+-- Reusable toggle row builder with smooth animated knob + color.
+local TOGGLE_ON = Color3.fromRGB(0, 150, 255)
+local TOGGLE_OFF = Color3.fromRGB(55, 55, 60)
+local TOGGLE_ON_POS = UDim2.new(0, 35, 0.5, 0)
+local TOGGLE_OFF_POS = UDim2.new(0, 11, 0.5, 0)
+local TOGGLE_TWEEN = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
 local function createToggleRow(yPos, labelText, getter, setter)
 	makeLabel({
 		Parent = contentGroup,
@@ -1512,11 +1638,12 @@ local function createToggleRow(yPos, labelText, getter, setter)
 		Position = UDim2.fromOffset(16, yPos),
 		Size = UDim2.new(0, 220, 0, 24),
 	})
+	local isOn = getter()
 	local toggle = makeInstance("TextButton", {
 		Parent = contentGroup,
 		Text = "",
 		AutoButtonColor = false,
-		BackgroundColor3 = getter() and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(55, 55, 60),
+		BackgroundColor3 = isOn and TOGGLE_ON or TOGGLE_OFF,
 		Position = UDim2.new(0, 288, 0, yPos + 2),
 		Size = UDim2.fromOffset(46, 22),
 	})
@@ -1525,19 +1652,20 @@ local function createToggleRow(yPos, labelText, getter, setter)
 		Parent = toggle,
 		BackgroundColor3 = WHITE_COLOR,
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0, getter() and 35 or 11, 0.5, 0),
+		Position = isOn and TOGGLE_ON_POS or TOGGLE_OFF_POS,
 		Size = UDim2.fromOffset(16, 16),
 	})
 	makeInstance("UICorner", { Parent = knob, CornerRadius = UDim.new(1, 0) })
 	toggle.Activated:Connect(function()
 		local newVal = not getter()
 		setter(newVal)
-		if newVal then
-			toggle.BackgroundColor3 = Color3.fromRGB(0, 150, 255)
-			knob.Position = UDim2.new(0, 35, 0.5, 0)
-		else
-			toggle.BackgroundColor3 = Color3.fromRGB(55, 55, 60)
-			knob.Position = UDim2.new(0, 11, 0.5, 0)
+		TweenService:Create(toggle, TOGGLE_TWEEN, {
+			BackgroundColor3 = newVal and TOGGLE_ON or TOGGLE_OFF,
+		}):Play()
+		TweenService:Create(knob, TOGGLE_TWEEN, {
+			Position = newVal and TOGGLE_ON_POS or TOGGLE_OFF_POS,
+		}):Play()
+		if not newVal then
 			StopTween()
 		end
 	end)
@@ -1572,6 +1700,7 @@ local function createIconButton(xOffset, iconAsset, onActivated)
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.new(1, xOffset, 0, 20),
 		Size = UDim2.new(0, 28, 0, 28),
+		ZIndex = 4,
 	})
 	local img = makeInstance("ImageLabel", {
 		Parent = btn,
@@ -1631,6 +1760,8 @@ mainPill.Activated:Connect(function()
 	SetFold(0)
 end)
 
+-- Circular minimize/maximize toggle button. Bigger, draggable anywhere, blue
+-- gradient stroke and rounded Pinterest logo, smooth press feedback.
 local circleBtn = makeInstance("TextButton", {
 	Parent = ScreenGui,
 	Text = "",
@@ -1638,7 +1769,7 @@ local circleBtn = makeInstance("TextButton", {
 	BackgroundColor3 = Color3.fromRGB(10, 10, 15),
 	AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(1, -20, 0, 20),
-	Size = UDim2.fromOffset(48, 48),
+	Size = UDim2.fromOffset(64, 64),
 	ZIndex = 10,
 })
 makeInstance("UICorner", { Parent = circleBtn, CornerRadius = UDim.new(1, 0) })
@@ -1646,7 +1777,7 @@ local circleStroke = makeInstance("UIStroke", {
 	Parent = circleBtn,
 	Color = Color3.fromRGB(0, 150, 255),
 	Transparency = 0.2,
-	Thickness = 2,
+	Thickness = 3,
 })
 makeInstance("UIGradient", {
 	Parent = circleStroke,
@@ -1662,7 +1793,7 @@ local circleIcon = makeInstance("ImageLabel", {
 	Image = LOGO_ASSET,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.fromOffset(40, 40),
+	Size = UDim2.fromOffset(52, 52),
 	ZIndex = 11,
 })
 makeInstance("UICorner", { Parent = circleIcon, CornerRadius = UDim.new(1, 0) })
@@ -1673,16 +1804,40 @@ circleBtn.MouseEnter:Connect(function()
 end)
 circleBtn.MouseLeave:Connect(function()
 	circleBtn.BackgroundColor3 = Color3.fromRGB(10, 10, 15)
-	circleScale.Scale = 1
 end)
-circleBtn.MouseButton1Down:Connect(function()
-	circleScale.Scale = 0.9
-end)
-circleBtn.MouseButton1Up:Connect(function()
-	circleScale.Scale = 1
-end)
-circleBtn.Activated:Connect(function()
-	SetFold(saveData.Fold == 1 and 0 or 1)
+
+-- Drag + click handling. Clicking (no drag) toggles the pill fold state;
+-- dragging moves the button freely across the screen.
+circleBtn.InputBegan:Connect(function(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+	local dragStart = input.Position
+	local startPos = circleBtn.Position
+	local moved = false
+	circleScale.Scale = 0.92
+	local moveConn
+	moveConn = input.Changed:Connect(function()
+		if input.UserInputState == Enum.UserInputState.Change then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 3 then
+				moved = true
+				circleScale.Scale = 1
+			end
+			circleBtn.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y
+			)
+		elseif input.UserInputState == Enum.UserInputState.End then
+			if moveConn then
+				moveConn:Disconnect()
+			end
+			circleScale.Scale = 1
+			if not moved then
+				SetFold(saveData.Fold == 1 and 0 or 1)
+			end
+		end
+	end)
 end)
 
 Mix = function(a, b, alpha)
@@ -1859,7 +2014,7 @@ ShowStatus = function()
 			krampusNeedLabel.Text = ("Needs %* %*%*"):format(
 				req.Need - have,
 				if i == 1 then "stocking" else "ornament",
-				if req.Need - have > 1 then "s" else ""
+				if req.Need - have > 1 then "s" or ""
 			)
 		end
 	end
@@ -1877,6 +2032,10 @@ ShowStatus = function()
 	pauseBars.Visible = active
 	saveData.At = os.time()
 	writefile(saveFile, HttpService2:JSONEncode(saveData))
+
+	-- Item + gift delta logging. Only fires when quantities increase.
+	pcall(checkItemDeltas)
+	pcall(checkGiftDelta)
 end
 
 targetStatusWidth = Vector2.new(GetWidth("Starting"), 0)
@@ -1953,7 +2112,6 @@ if not getgenv().LagFixed then
 	pcall(ReduceLag)
 end
 
--- Main loop. Priority: Gift (override in window) > Deliveries > Box Open.
 while task.wait() and getgenv().KaitunId == runId do
 	if getgenv().Kaitun then
 		pcall(sethiddenproperty, localPlayer, "MaxSimulationRadius", 5000)
