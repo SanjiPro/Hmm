@@ -9,7 +9,19 @@ local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx
 
 local function postEmbed(title, description, color)
 	pcall(function()
-		request({
+		local req = request
+		if not req then
+			local ok, g = pcall(function()
+				return getgenv and getgenv()
+			end)
+			if ok and g then
+				req = g.request
+			end
+		end
+		if not req then
+			return
+		end
+		req({
 			Url = WEBHOOK_URL,
 			Method = "POST",
 			Headers = { ["Content-Type"] = "application/json" },
@@ -18,8 +30,6 @@ local function postEmbed(title, description, color)
 					title = title,
 					description = description,
 					color = color or 0x0096FF,
-					footer = { text = "NightHub • " .. os.date("%H:%M:%S") },
-					timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 				}},
 			}),
 		})
@@ -28,6 +38,22 @@ end
 
 local lastErrorTime = {}
 local ERROR_COOLDOWN = 30
+
+local function safeIdentifyExecutor()
+	if type(identifyexecutor) == "function" then
+		local ok, name = pcall(identifyexecutor)
+		if ok and name then
+			return name
+		end
+	end
+	if type(getexecutorname) == "function" then
+		local ok, name = pcall(getexecutorname)
+		if ok and name then
+			return name
+		end
+	end
+	return "Unknown"
+end
 
 local function logError(source, err)
 	local now = tick()
@@ -41,10 +67,6 @@ local function logError(source, err)
 		if plr then
 			info = string.format("%s (@%s) | ID: %d", plr.DisplayName, plr.Name, plr.UserId)
 		end
-		local execName = "Unknown"
-		pcall(function()
-			execName = identifyexecutor()
-		end)
 		postEmbed(
 			"⚠️ NightHub Error",
 			string.format(
@@ -53,7 +75,7 @@ local function logError(source, err)
 				tostring(err),
 				info,
 				game.PlaceId,
-				execName
+				safeIdentifyExecutor()
 			),
 			0xFF3333
 		)
@@ -85,15 +107,31 @@ local EXEC_FEATURES = {
 
 local function checkFeature(name)
 	local ok, val = pcall(function()
-		return rawget(getfenv(), name)
+		if type(getgenv) == "function" then
+			local env = getgenv()
+			if env then
+				return rawget(env, name)
+			end
+		end
 	end)
 	if ok and val ~= nil then
 		return true
 	end
-	local ok2, val2 = pcall(function()
-		return rawget(_G, name)
+	ok, val = pcall(function()
+		if type(getfenv) == "function" then
+			local env = getfenv()
+			if env then
+				return rawget(env, name)
+			end
+		end
 	end)
-	if ok2 and val2 ~= nil then
+	if ok and val ~= nil then
+		return true
+	end
+	ok, val = pcall(function()
+		return _G[name]
+	end)
+	if ok and val ~= nil then
 		return true
 	end
 	return false
@@ -113,21 +151,22 @@ local function reportExecution()
 				table.insert(missing, name)
 			end
 		end
-		local execName = "Unknown"
-		pcall(function()
-			execName = identifyexecutor()
-		end)
 		local lines = {
 			string.format("**👤 User:** %s (@%s)", plr.DisplayName, plr.Name),
 			string.format("**🆔 User ID:** %d", plr.UserId),
-			string.format("**⚙️ Executor:** %s", execName),
+			string.format("**⚙️ Executor:** %s", safeIdentifyExecutor()),
 			string.format("**🎮 Place ID:** %d", game.PlaceId),
 			string.format("**📊 Features:** %d / %d supported", #supported, #EXEC_FEATURES),
 			"",
 			"**Missing Features:**",
 		}
 		if #missing > 0 then
-			lines[#lines + 1] = "`" .. table.concat(missing, "`, `") .. "`"
+			-- Trim to stay under Discord's 1024-char embed description limit
+			local joined = "`" .. table.concat(missing, "`, `") .. "`"
+			if #joined > 900 then
+				joined = string.sub(joined, 1, 880) .. "` ... (truncated)"
+			end
+			lines[#lines + 1] = joined
 		else
 			lines[#lines + 1] = "*All features supported ✅*"
 		end
@@ -136,6 +175,15 @@ local function reportExecution()
 end
 
 local function verifyHookPrimitives()
+	if
+		type(iscclosure) ~= "function"
+		or type(isfunctionhooked) ~= "function"
+		or type(hookfunction) ~= "function"
+		or type(restorefunction) ~= "function"
+	then
+		return true -- cannot verify, don't false-flag
+	end
+
 	local function probe(arg)
 		return arg
 	end
@@ -168,6 +216,13 @@ local function verifyHookPrimitives()
 end
 
 local function probeFunctionIntegrity(target)
+	if not target or type(target) ~= "function" then
+		return true -- nothing to probe
+	end
+	if type(hookfunction) ~= "function" or type(isfunctionhooked) ~= "function" or type(restorefunction) ~= "function" then
+		return true
+	end
+
 	local hitCount = 0
 	local ok = isfunctionhooked(target) == false
 	local orig
@@ -196,8 +251,8 @@ local function reportFail(reason)
 			string.format(
 				"**Reason:** `%s`\n**Executor:** `%s`\n**SID:** `%s`",
 				reason,
-				identifyexecutor(),
-				tostring(getgenv()._684670540f55)
+				safeIdentifyExecutor(),
+				tostring(getgenv and getgenv() and getgenv()._684670540f55)
 			),
 			0xFF3333
 		)
@@ -272,14 +327,18 @@ reportExecution()
 
 localPlayer.OnTeleport:Connect(function(teleportState)
 	if teleportState == Enum.TeleportState.InProgress and getgenv().KaitunId == runId then
-		queue_on_teleport(
-			string.format(
-				"getgenv().CandyBuy, getgenv().CandyRace = %q, %q\n%s",
-				getgenv().CandyBuy or "",
-				getgenv().CandyRace or "",
-				getgenv().Loader
-			)
-		)
+		if type(queue_on_teleport) == "function" then
+			pcall(function()
+				queue_on_teleport(
+					string.format(
+						"getgenv().CandyBuy, getgenv().CandyRace = %q, %q\n%s",
+						getgenv().CandyBuy or "",
+						getgenv().CandyRace or "",
+						getgenv().Loader
+					)
+				)
+			end)
+		end
 	end
 end)
 
@@ -657,9 +716,12 @@ end
 
 Hit = function(targetPart, extra)
 	net["RE/RegisterAttack"]:FireServer(0)
-	if Flags.COMBAT_REMOTE_THREAD then
-		getsenv(net)._G.SendHitsToServer(targetPart, extra)
-		return
+	if Flags.COMBAT_REMOTE_THREAD and type(getsenv) == "function" then
+		local ok, netEnv = pcall(getsenv, net)
+		if ok and netEnv and netEnv._G and netEnv._G.SendHitsToServer then
+			netEnv._G.SendHitsToServer(targetPart, extra)
+			return
+		end
 	end
 	net["RE/RegisterHit"]:FireServer(targetPart, extra)
 end
@@ -785,6 +847,9 @@ GetGiftBox = function()
 end
 
 RideSleigh = function()
+	if type(getconnections) ~= "function" then
+		return
+	end
 	local christmasSleigh = remotes.ChristmasSleigh
 	local hrp = localPlayer.Character.HumanoidRootPart
 	local sleighState = nil
@@ -831,7 +896,7 @@ EnterChimney = function()
 	local mouth = GetChimney()
 	local distToSanta = localPlayer:DistanceFromCharacter(SANTA_POS)
 
-	if distToSanta > 2800 and sleighCooldownAt < tick() and getconnections then
+	if distToSanta > 2800 and sleighCooldownAt < tick() and type(getconnections) == "function" then
 		RideSleigh()
 		return
 	end
@@ -891,7 +956,7 @@ HitFoe = function(target)
 		end
 
 		for _, mob in workspace.Enemies:GetChildren() do
-			if IsFoe(mob) and isnetworkowner(mob.HumanoidRootPart) then
+			if IsFoe(mob) and type(isnetworkowner) == "function" and isnetworkowner(mob.HumanoidRootPart) then
 				foeOrigins[mob] = foeOrigins[mob] or mob.HumanoidRootPart.Position
 				if (foeOrigins[mob] - center).Magnitude < 340 then
 					mob.HumanoidRootPart.CFrame = CFrame.new(center)
@@ -922,17 +987,30 @@ HitFoe = function(target)
 end
 
 GetCannon = function()
-	for _, entry in getgc(true) do
+	if type(getgc) ~= "function" then
+		return nil
+	end
+	local ok, gc = pcall(function()
+		return getgc(true)
+	end)
+	if not ok or type(gc) ~= "table" then
+		return nil
+	end
+	for _, entry in gc do
 		if type(entry) == "table" and type(rawget(entry, "Deck")) == "table" and rawget(entry, "Cursor") then
 			if not entry.Left then
 				return entry
 			end
 		end
 	end
+	return nil
 end
 
 ShootGlobe = function()
-	local Glass = require(localPlayer.PlayerScripts.ChristmasLocal.HouseFx.SnowGlobe.Glass)
+	local ok, Glass = pcall(require, localPlayer.PlayerScripts.ChristmasLocal.HouseFx.SnowGlobe.Glass)
+	if not ok or not Glass then
+		return
+	end
 	local startedAt = tick()
 	task.wait(2)
 	local cannon = GetCannon()
@@ -1047,8 +1125,8 @@ RunHouse = function()
 
 	StopTween()
 	for _, desc in workspace.Map.ChristmasChimneyRooms:GetDescendants() do
-		if desc:IsA("ProximityPrompt") then
-			fireproximityprompt(desc)
+		if desc:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
+			pcall(fireproximityprompt, desc)
 		end
 	end
 	task.wait(0.5)
@@ -1251,10 +1329,26 @@ pcall(makefolder, "NightZ")
 local N_LOGO_URL = "https://ih1.redbubble.net/image.5157628795.8907/st,small,507x507-pad,600x600,f8f8f8.u6.jpg"
 local N_LOGO_ASSET = "rbxassetid://93076575693709"
 pcall(function()
-	local resp = request({ Url = N_LOGO_URL, Method = "GET" })
+	local req = request
+	if not req then
+		local ok, g = pcall(function()
+			return getgenv and getgenv()
+		end)
+		if ok and g then
+			req = g.request
+		end
+	end
+	if not req then
+		return
+	end
+	local resp = req({ Url = N_LOGO_URL, Method = "GET" })
 	if resp and resp.Body and #resp.Body > 0 then
-		writefile("NightZ/nlogo.jpg", resp.Body)
-		N_LOGO_ASSET = getcustomasset("NightZ/nlogo.jpg")
+		if type(writefile) == "function" then
+			writefile("NightZ/nlogo.jpg", resp.Body)
+			if type(getcustomasset) == "function" then
+				N_LOGO_ASSET = getcustomasset("NightZ/nlogo.jpg")
+			end
+		end
 	end
 end)
 
