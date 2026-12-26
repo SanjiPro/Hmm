@@ -1,3 +1,4 @@
+-- ============================================================================
 -- SanjiLogEnv (.lph) Luraph Deobfuscator — Luraph v15.2 (devirt + luaclean)
 -- Discord https://discord.com/invite/usv255Pw4t
 --============================================================================
@@ -200,7 +201,6 @@ local SANTA_POS = Vector3.new(-1042, 22, -14511)
 local ELF_POS = Vector3.new(-1311, 32, -14694)
 local KRAMPUS_PORTAL_POS = Vector3.new(-1284, 42, -14689)
 local SUBMARINE_POS = Vector3.new(11427.9, -2152, 9726.2)
-local ISLAND_MIDDLE_POS = Vector3.new(-1176, 22, -14602)
 
 local tweenTarget = nil
 local tweenConn = nil
@@ -230,6 +230,8 @@ local roomKind = "Gift"
 pcall(setthreadidentity, 8)
 getgenv().Kaitun = true
 getgenv().SanjiAutoGift = true
+getgenv().SanjiDeliveries = true
+getgenv().SanjiBoxOpen = true
 localPlayer.DevCameraOcclusionMode = Enum.DevCameraOcclusionMode.Invisicam
 
 if getconnections then
@@ -248,6 +250,16 @@ until localPlayer.Character
 
 local function isActive()
 	return getgenv().Kaitun and getgenv().KaitunId == runId
+end
+
+-- Delivery flow requires both Christmas Gift and Deliveries toggles.
+local function deliveriesEnabled()
+	return getgenv().SanjiAutoGift and getgenv().SanjiDeliveries
+end
+
+-- Box opening is independent of the delivery flow.
+local function boxOpenEnabled()
+	return getgenv().SanjiBoxOpen
 end
 
 StopTween = function()
@@ -979,6 +991,62 @@ BuyCandy = function()
 	end
 end
 
+-- Return true when we are inside the gift-wave window (IST xx:28 to xx:32).
+-- Gifts drop at every xx:30 IST. We arrive 2 minutes before, and stay 2 minutes
+-- after so the box is guaranteed stored before resuming other features.
+local function inGiftWindow()
+	local istNow = os.time() + 19800
+	local minInHour = math.floor((istNow % 3600) / 60)
+	return minInHour >= 28 and minInHour < 32
+end
+
+-- Return seconds until the next gift drop (IST xx:30).
+local function getGiftCountdownIST()
+	local istNow = os.time() + 19800
+	local secOfHour = istNow % 3600
+	local minInHour = math.floor(secOfHour / 60)
+	local secInMin = secOfHour % 60
+	if minInHour < 30 then
+		return (30 - minInHour) * 60 - secInMin
+	else
+		return (90 - minInHour) * 60 - secInMin
+	end
+end
+
+-- Override flow during the gift window. Goes to north pole, waits, and breaks
+-- any box that spawns so the gift is stored. Ignores delivery and other
+-- features while the window is active.
+local function RunGiftWave()
+	statusText = "Waiting for gifts"
+	if localPlayer.Character.Humanoid.Health <= 0 then
+		StopTween()
+		task.wait(1)
+		return
+	end
+	if InHouse() then
+		StopTween()
+		for _, desc in workspace.Map.ChristmasChimneyRooms:GetDescendants() do
+			if desc:IsA("ProximityPrompt") then
+				fireproximityprompt(desc)
+			end
+		end
+		task.wait(0.5)
+		return
+	end
+	local target = SANTA_POS + Vector3.new(0, 60, 0)
+	if localPlayer:DistanceFromCharacter(target) > 15 then
+		StopTween()
+		Tween(CFrame.new(target))
+		return
+	end
+	StopTween()
+	local box = GetGiftBox()
+	if box then
+		BreakBox(box)
+		return
+	end
+end
+
 Run = function()
 	if localPlayer.Character.Humanoid.Health <= 0 then
 		StopTween()
@@ -997,7 +1065,17 @@ Run = function()
 	end
 
 	if InHouse() then
-		RunHouse()
+		if deliveriesEnabled() then
+			RunHouse()
+		else
+			StopTween()
+			for _, desc in workspace.Map.ChristmasChimneyRooms:GetDescendants() do
+				if desc:IsA("ProximityPrompt") then
+					fireproximityprompt(desc)
+				end
+			end
+			task.wait(0.5)
+		end
 		return
 	end
 
@@ -1028,7 +1106,9 @@ Run = function()
 		return
 	end
 
-	if GetGifts() > 0 then
+	-- Delivery flow: gated by the delivery toggle, which itself requires the
+	-- Christmas Gift master toggle to be on.
+	if deliveriesEnabled() and GetGifts() > 0 then
 		if not GetChimney() and localPlayer:DistanceFromCharacter(SANTA_POS) <= 300 then
 			if workspace:GetAttribute("ChristmasKrampusFight") == "Open" then
 				statusText = "Entering the portal"
@@ -1048,88 +1128,56 @@ Run = function()
 				Trade(SANTA_POS, "ChristmasSanta", "Restock")
 				return
 			end
-			local giftBox = GetGiftBox()
-			if giftBox then
-				BreakBox(giftBox)
-			else
-				statusText = "Waiting for gifts"
-				Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
+			if boxOpenEnabled() then
+				local giftBox = GetGiftBox()
+				if giftBox then
+					BreakBox(giftBox)
+					return
+				end
 			end
+			statusText = "Waiting for gifts"
+			Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
 			return
 		end
 		EnterChimney()
 		return
 	end
 
+	-- Portal entry is server state driven, allowed even when delivery is off.
 	if workspace:GetAttribute("ChristmasKrampusFight") == "Open" then
 		statusText = "Entering the portal"
 		Tween(CFrame.new(KRAMPUS_PORTAL_POS))
 		return
 	end
 
-	if
-		tradeCooldownAt < tick()
-		and GetItem("Christmas Stocking") >= 10
-		and GetItem("Christmas Ornament") >= 30
-		and not workspace:GetAttribute("ChristmasKrampusFight")
-	then
-		Trade(ELF_POS, "ChristmasTreeElf", "Summon")
-		return
-	end
-
-	if tradeCooldownAt < tick() and santaStatus.Round and GetItem("Christmas Stocking") >= 20 then
-		Trade(SANTA_POS, "ChristmasSanta", "Restock")
-		return
-	end
-
-	local giftBox = GetGiftBox()
-	if giftBox then
-		BreakBox(giftBox)
-	else
-		statusText = "Waiting for gifts"
-		Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
-	end
-end
-
-RunIdle = function()
-	statusText = "Idle at North Pole"
-	if InHouse() then
-		StopTween()
-		for _, desc in workspace.Map.ChristmasChimneyRooms:GetDescendants() do
-			if desc:IsA("ProximityPrompt") then
-				fireproximityprompt(desc)
-			end
+	-- Trade actions belong to the delivery flow.
+	if deliveriesEnabled() then
+		if
+			tradeCooldownAt < tick()
+			and GetItem("Christmas Stocking") >= 10
+			and GetItem("Christmas Ornament") >= 30
+			and not workspace:GetAttribute("ChristmasKrampusFight")
+		then
+			Trade(ELF_POS, "ChristmasTreeElf", "Summon")
+			return
 		end
-		task.wait(0.5)
-		return
-	end
-	StopTween()
-	if localPlayer:DistanceFromCharacter(ISLAND_MIDDLE_POS) > 15 then
-		Tween(CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 5, 0)))
-		return
-	end
-	local box = GetGiftBox()
-	if box then
-		local boxBody = box:FindFirstChild("BoxBody", true)
-		if boxBody and localPlayer:DistanceFromCharacter(boxBody.Position) < 45 then
-			EquipTool("Melee")
-			Hit(boxBody, {})
-			task.wait(0.3)
+		if tradeCooldownAt < tick() and santaStatus.Round and GetItem("Christmas Stocking") >= 20 then
+			Trade(SANTA_POS, "ChristmasSanta", "Restock")
+			return
 		end
 	end
-end
 
--- Gift countdown in IST (gifts drop every xx:30 IST)
-local function getGiftCountdownIST()
-	local istNow = os.time() + 19800
-	local secOfHour = istNow % 3600
-	local minInHour = math.floor(secOfHour / 60)
-	local secInMin = secOfHour % 60
-	if minInHour < 30 then
-		return (30 - minInHour) * 60 - secInMin
-	else
-		return (90 - minInHour) * 60 - secInMin
+	-- Box opening is its own toggle and independent of delivery.
+	if boxOpenEnabled() then
+		local giftBox = GetGiftBox()
+		if giftBox then
+			BreakBox(giftBox)
+			return
+		end
 	end
+
+	statusText = "Waiting"
+	Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
 end
 
 local ICONS = {
@@ -1174,7 +1222,7 @@ end
 
 local fold = saveData.Fold
 
--- Download Pinterest icon for the circular minimize/maximize toggle
+-- Download Pinterest icon for the circular minimize/maximize toggle.
 local PIN_URL = "https://i.pinimg.com/736x/64/3b/3d/643b3dbd692a67b17885bcd113c565cf.jpg"
 local pinAsset = "rbxassetid://0"
 pcall(function()
@@ -1241,7 +1289,8 @@ local mainPill = makeInstance("TextButton", {
 makeInstance("UICorner", { Parent = mainPill, CornerRadius = UDim.new(0, 20) })
 makeInstance("UIStroke", { Parent = mainPill, Color = WHITE_COLOR, Transparency = 0.91 })
 
--- Blue ambient fire border — layered animated UIGradients on strokes
+-- Ambient blue fire border: three layered UIStrokes with rotating gradients
+-- and pulsing transparency driven per frame.
 local fireStrokeOuter = makeInstance("UIStroke", {
 	Parent = mainPill,
 	Color = Color3.fromRGB(0, 80, 255),
@@ -1305,7 +1354,7 @@ local contentGroup = makeInstance("CanvasGroup", {
 	BackgroundTransparency = 1,
 	AnchorPoint = Vector2.new(0.5, 0),
 	Position = UDim2.new(0.5, 0, 0, 0),
-	Size = UDim2.new(0, 360, 0, 250),
+	Size = UDim2.new(0, 360, 0, 310),
 })
 
 local brandLabel = makeLabel({
@@ -1469,43 +1518,64 @@ do
 	}
 end
 
--- Auto Christmas Gift toggle row
-makeLabel({
-	Parent = contentGroup,
-	Text = "Auto Christmas Gift",
-	TextSize = 14,
-	Position = UDim2.fromOffset(16, 222),
-	Size = UDim2.new(0, 220, 0, 24),
-})
-local autoGiftToggle = makeInstance("TextButton", {
-	Parent = contentGroup,
-	Text = "",
-	AutoButtonColor = false,
-	BackgroundColor3 = Color3.fromRGB(0, 150, 255),
-	Position = UDim2.new(0, 288, 0, 224),
-	Size = UDim2.fromOffset(46, 22),
-})
-makeInstance("UICorner", { Parent = autoGiftToggle, CornerRadius = UDim.new(1, 0) })
-local autoGiftKnob = makeInstance("Frame", {
-	Parent = autoGiftToggle,
-	BackgroundColor3 = WHITE_COLOR,
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0, 35, 0.5, 0),
-	Size = UDim2.fromOffset(16, 16),
-})
-makeInstance("UICorner", { Parent = autoGiftKnob, CornerRadius = UDim.new(1, 0) })
+-- Reusable toggle row builder. The getter/setter pair connects the toggle to
+-- the getgenv flag it controls so the read side never needs a table lookup.
+local function createToggleRow(yPos, labelText, getter, setter)
+	makeLabel({
+		Parent = contentGroup,
+		Text = labelText,
+		TextSize = 14,
+		Position = UDim2.fromOffset(16, yPos),
+		Size = UDim2.new(0, 220, 0, 24),
+	})
+	local toggle = makeInstance("TextButton", {
+		Parent = contentGroup,
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = getter() and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(55, 55, 60),
+		Position = UDim2.new(0, 288, 0, yPos + 2),
+		Size = UDim2.fromOffset(46, 22),
+	})
+	makeInstance("UICorner", { Parent = toggle, CornerRadius = UDim.new(1, 0) })
+	local knob = makeInstance("Frame", {
+		Parent = toggle,
+		BackgroundColor3 = WHITE_COLOR,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0, getter() and 35 or 11, 0.5, 0),
+		Size = UDim2.fromOffset(16, 16),
+	})
+	makeInstance("UICorner", { Parent = knob, CornerRadius = UDim.new(1, 0) })
+	toggle.Activated:Connect(function()
+		local newVal = not getter()
+		setter(newVal)
+		if newVal then
+			toggle.BackgroundColor3 = Color3.fromRGB(0, 150, 255)
+			knob.Position = UDim2.new(0, 35, 0.5, 0)
+		else
+			toggle.BackgroundColor3 = Color3.fromRGB(55, 55, 60)
+			knob.Position = UDim2.new(0, 11, 0.5, 0)
+			StopTween()
+		end
+	end)
+	return toggle, knob
+end
 
-autoGiftToggle.Activated:Connect(function()
-	local on = not getgenv().SanjiAutoGift
-	getgenv().SanjiAutoGift = on
-	if on then
-		autoGiftToggle.BackgroundColor3 = Color3.fromRGB(0, 150, 255)
-		autoGiftKnob.Position = UDim2.new(0, 35, 0.5, 0)
-	else
-		autoGiftToggle.BackgroundColor3 = Color3.fromRGB(55, 55, 60)
-		autoGiftKnob.Position = UDim2.new(0, 11, 0.5, 0)
-		StopTween()
-	end
+createToggleRow(222, "Auto Christmas Gift", function()
+	return getgenv().SanjiAutoGift
+end, function(v)
+	getgenv().SanjiAutoGift = v
+end)
+
+createToggleRow(250, "Auto Gift Deliveries", function()
+	return getgenv().SanjiDeliveries
+end, function(v)
+	getgenv().SanjiDeliveries = v
+end)
+
+createToggleRow(278, "Auto Box Opens", function()
+	return getgenv().SanjiBoxOpen
+end, function(v)
+	getgenv().SanjiBoxOpen = v
 end)
 
 local function createIconButton(xOffset, iconAsset, onActivated)
@@ -1576,7 +1646,7 @@ mainPill.Activated:Connect(function()
 	SetFold(0)
 end)
 
--- Circular Pinterest toggle button (minimize/maximize)
+-- Circular Pinterest toggle button for minimize/maximize.
 local circleBtn = makeInstance("TextButton", {
 	Parent = ScreenGui,
 	Text = "",
@@ -1643,7 +1713,7 @@ Draw = function()
 	local pillWidth = math.round(Mix(360, rightOffset + (48 + GetWidth(candyValueLabel.Text) * 1.21) * 0.5 + 40) / 2)
 		* 2
 
-	mainPill.Size = UDim2.fromOffset(pillWidth, math.round(Mix(250, 40)))
+	mainPill.Size = UDim2.fromOffset(pillWidth, math.round(Mix(310, 40)))
 	statusClip.Size = UDim2.fromOffset(curStatusWidth.X + 2, 24)
 	statusClip.Position = UDim2.fromOffset(Mix(16, 40, fold * 2), Mix(35 + 14 * (1 - titleScale), 12))
 	statusClipScale.Scale = Mix(titleScale, 0.65)
@@ -1780,7 +1850,7 @@ ShowStatus = function()
 		else "Press play to continue"
 	locationLabel.Text = locText or "Press play to continue"
 
-	-- Gift countdown in IST
+	-- Gift countdown in IST (every xx:30).
 	local giftSec = getGiftCountdownIST()
 	local giftText
 	if giftSec >= 3600 then
@@ -1888,7 +1958,7 @@ end)
 
 task.spawn(function()
 	while getgenv().KaitunId == runId do
-		if getgenv().Kaitun and getgenv().CandyBuy and getgenv().SanjiAutoGift ~= false then
+		if getgenv().Kaitun and getgenv().CandyBuy then
 			pcall(BuyCandy)
 		end
 		task.wait(10)
@@ -1900,20 +1970,21 @@ if not getgenv().LagFixed then
 	pcall(ReduceLag)
 end
 
+-- Main loop. Priority: Gift wave > Delivery > Box open. The gift wave is a
+-- hard override that fires only inside the xx:28-xx:32 IST window and only
+-- when Auto Christmas Gift is on.
 while task.wait() and getgenv().KaitunId == runId do
 	if getgenv().Kaitun then
 		pcall(sethiddenproperty, localPlayer, "MaxSimulationRadius", 5000)
 		pcall(sethiddenproperty, localPlayer, "SimulationRadius", 5000)
-		if getgenv().SanjiAutoGift == false then
-			local ok, err = pcall(RunIdle)
-			if not ok then
-				warn(err)
-			end
+		local ok, err
+		if inGiftWindow() and getgenv().SanjiAutoGift then
+			ok, err = pcall(RunGiftWave)
 		else
-			local ok, err = pcall(Run)
-			if not ok then
-				warn(err)
-			end
+			ok, err = pcall(Run)
+		end
+		if not ok then
+			warn(err)
 		end
 	end
 end
