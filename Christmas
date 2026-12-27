@@ -8,6 +8,15 @@ local HttpService = game:GetService("HttpService")
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx0coqpjw2kGDQuuycT5goBlkEjxcZD_PBP-bRTuso8OTDwt6XOGNuJQEV8kV3YH"
 local KRAMPUS_PING_ID = "1314638616135204885"
 
+local IST_OFFSET = 19800 -- UTC+5:30
+
+-- Gift event schedule: first event at 04:30 IST, then every 2 hours.
+local GIFT_EVENT_BASE_SEC = 4 * 3600 + 30 * 60 -- 16200
+local GIFT_EVENT_INTERVAL = 2 * 3600 -- 7200
+
+local BORDER_IMAGE_URL = "https://img.magnific.com/free-vector/blue-rectangle-fire-frame_53876-100454.jpg"
+local BG_VIDEO_URL = "https://cms-public-artifacts.motionarray.com/content/motion-array/1834000/PRD-1834000-2JGuN9vdFfLaAJ9C-original_playlist_1706305725.m3u8"
+
 local function postEmbed(title, description, color, pingId)
 	pcall(function()
 		local req = request
@@ -425,14 +434,10 @@ local sleighCooldownAt = 0
 local statusText = "Starting"
 local roomKind = "Gift"
 
--- Gift wave state machine. Runs at reset window (2min before), waits for the
--- round to flip, then collects nearby boxes. Completely bypasses Run().
 local giftWaveState = "idle"
-local giftWaveRound = 0
 local giftWaveStartTime = 0
 local giftWaveCollectedCount = 0
 
--- Item delta tracking for webhooks.
 local itemBaselines = {}
 local pendingDeltas = {}
 local lastItemLogAt = {}
@@ -1213,35 +1218,23 @@ BuyCandy = function()
 	end
 end
 
--- Force a fresh santa status fetch regardless of throttle.
-local function refreshSantaStatus()
-	local ok, status = pcall(function()
-		return remotes.ChristmasSanta:InvokeServer("Status")
-	end)
-	if ok and type(status) == "table" then
-		santaStatus = status
-		statusRefreshAt = tick()
+-- Gift schedule helpers. Events occur at 04:30 IST and every 2 hours after.
+local function getGiftSchedule()
+	local now = os.time() + IST_OFFSET
+	local istSec = now % 86400
+	local diff = (istSec - GIFT_EVENT_BASE_SEC) % GIFT_EVENT_INTERVAL
+	local toNext = (GIFT_EVENT_INTERVAL - diff) % GIFT_EVENT_INTERVAL
+	if diff == 0 then
+		toNext = 0
 	end
+	return toNext, diff
 end
 
--- Live reset countdown from the north pole server timer. Handles both
--- timestamp and countdown formats that the server might return.
 local function getResetIn()
-	if not santaStatus or not santaStatus.Reset then
-		return math.huge
-	end
-	local reset = santaStatus.Reset
-	if type(reset) ~= "number" or reset <= 0 then
-		return math.huge
-	end
-	if reset > 1000000000 then
-		return reset - workspace:GetServerTimeNow()
-	end
-	return reset
+	local toNext = getGiftSchedule()
+	return toNext
 end
 
--- Gift wave override: triggers when live timer hits <= 120s (2 min before
--- reset). State machine: idle -> travel -> wait_reset -> collect -> idle.
 local function RunGiftWave()
 	if localPlayer.Character.Humanoid.Health <= 0 then
 		StopTween()
@@ -1249,23 +1242,27 @@ local function RunGiftWave()
 		return
 	end
 
+	local toNext, sinceLast = getGiftSchedule()
+
 	if giftWaveState == "idle" then
-		local resetIn = getResetIn()
-		if resetIn > 0 and resetIn <= 120 then
+		if toNext > 0 and toNext <= 120 then
 			giftWaveState = "travel"
-			giftWaveRound = santaStatus.Reset or 0
 			giftWaveStartTime = tick()
 			giftWaveCollectedCount = 0
 			postEmbed(
 				"🎁 Gift Wave Starting",
 				string.format(
-					"**Reset in:** %ds\n**User:** %s\n**Place ID:** %d",
-					math.floor(resetIn),
+					"**Event in:** %ds\n**User:** %s\n**Place ID:** %d",
+					math.floor(toNext),
 					localPlayer.DisplayName,
 					game.PlaceId
 				),
 				0x00BFFF
 			)
+		elseif sinceLast <= 180 then
+			giftWaveState = "collect"
+			giftWaveStartTime = tick()
+			giftWaveCollectedCount = 0
 		else
 			Run()
 			return
@@ -1300,20 +1297,8 @@ local function RunGiftWave()
 
 	if giftWaveState == "wait_reset" then
 		statusText = "Standing by for gift drop"
-		if tick() - statusRefreshAt > 3 then
-			refreshSantaStatus()
-		end
-		local currentReset = santaStatus.Reset or 0
-		local resetIn = getResetIn()
-		local fresh = false
-		if currentReset > 0 and currentReset ~= giftWaveRound then
-			fresh = true
-		elseif resetIn > 60 then
-			fresh = true
-		end
-		if fresh then
+		if toNext == 0 or sinceLast <= 5 then
 			giftWaveState = "collect"
-			statusRefreshAt = 0
 			giftWaveStartTime = tick()
 			postEmbed(
 				"🎁 Gift Drop Started",
@@ -1427,8 +1412,8 @@ local function giftWaveShouldRun()
 	if giftWaveState ~= "idle" then
 		return true
 	end
-	local resetIn = getResetIn()
-	return resetIn > 0 and resetIn <= 120
+	local toNext, sinceLast = getGiftSchedule()
+	return (toNext > 0 and toNext <= 120) or (sinceLast <= 180)
 end
 
 Run = function()
@@ -1480,7 +1465,6 @@ Run = function()
 		return
 	end
 
-	-- Delivery flow is gated by the toggle.
 	if getgenv().SanjiDeliveries then
 		if GetGifts() > 0 then
 			if not GetChimney() and localPlayer:DistanceFromCharacter(SANTA_POS) <= 300 then
@@ -1537,7 +1521,6 @@ Run = function()
 		end
 	end
 
-	-- Box opening (always active).
 	local giftBox = GetGiftBox()
 	if giftBox then
 		BreakBox(giftBox)
@@ -1571,8 +1554,6 @@ local statusWidthVel = Vector2.zero
 
 pcall(makefolder, "SanjiZ")
 
--- Main pill logo (Redbubble URL). Only this logo is replaced; every other
--- icon keeps the original NightHub asset.
 local N_LOGO_URL = "https://ih1.redbubble.net/image.5157628795.8907/st,small,507x507-pad,600x600,f8f8f8.u6.jpg"
 local N_LOGO_ASSET = "rbxassetid://93076575693709"
 pcall(function()
@@ -1594,6 +1575,31 @@ pcall(function()
 			writefile("SanjiZ/nlogo.jpg", resp.Body)
 			if type(getcustomasset) == "function" then
 				N_LOGO_ASSET = getcustomasset("SanjiZ/nlogo.jpg")
+			end
+		end
+	end
+end)
+
+local BORDER_ASSET = "rbxassetid://93076575693709"
+pcall(function()
+	local req = request
+	if not req then
+		local ok, g = pcall(function()
+			return getgenv and getgenv()
+		end)
+		if ok and g then
+			req = g.request
+		end
+	end
+	if not req then
+		return
+	end
+	local resp = req({ Url = BORDER_IMAGE_URL, Method = "GET" })
+	if resp and resp.Body and #resp.Body > 0 then
+		if type(writefile) == "function" then
+			writefile("SanjiZ/blueborder.jpg", resp.Body)
+			if type(getcustomasset) == "function" then
+				BORDER_ASSET = getcustomasset("SanjiZ/blueborder.jpg")
 			end
 		end
 	end
@@ -1644,6 +1650,27 @@ local ScreenGui = makeInstance("ScreenGui", {
 })
 getgenv().KaitunGui = ScreenGui
 
+-- Background video. VideoFrame with m3u8 may not play in all executors; if it
+-- fails, the dark pill background and border image still render.
+pcall(function()
+	if type(VideoFrame) == "function" or Instance.new then
+		local bgVideo = makeInstance("VideoFrame", {
+			Parent = ScreenGui,
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.new(0.5, 0, 0, 0),
+			Size = UDim2.new(0, 520, 0, 320),
+			ZIndex = 0,
+			Video = BG_VIDEO_URL,
+		})
+		pcall(function()
+			bgVideo.Playing = true
+			bgVideo.Looped = true
+			bgVideo.Volume = 0
+		end)
+	end
+end)
+
 pcall(function()
 	local snowPngs = {
 		"\137PNG\r\n\26\n\0\0\0\rIHDR\0\0\0\184\0\0\0\24\8\4\0\0\0\227&\255\162\0\0\3{IDATx\218\237\217\203k\\e\28\198\241\207{&\141\241\146T\26PT\26k\170(\148\"\210\16p!\17]t'\"VDPW\130\11\173\255@V\186q%\254\1u\227e!.\\\184\145B)\20i\tFZk,Mk\236\213$\141\6l\218\24\1403\231\1848gf\206$\147f\18'i\156\2287\204\237\1563\183\239y\222\231\249\189\239\132\196V\173g\181\221\166\207\r\185\199\201\22\240\181\130\28DH\196\11 \23\132\186\219[\176B\178>\168#\148r[\182\1392u_\175\129\\\160\181\177\175=\240H\164\152\141\166^O\233\247\128G\237\202T\29\1556\239\1301\163~v\198tvd,\222\2\190\26\212%\t\182\25p\192\179z\151\177\176i\135}\233\136\155(HZ\17\250Z\0O\189\186\148\25\195\30\7\188lO\182/\221\0262C)Gf\"\16989\151|\237\19#\173\t\253\191\2\15\185\251\144E_\217\171\251\188j\192\147\182!\22\139\178#\150\174D\156\157\140y_\248\168\21\161\175\6x\181\219(-\209\249<f\191W<\157=/\138r\138^\190\18%m\173\n}e\192\23w\27\193v\145D\151\14]\30\247\160~{\237V\168\160^N\213Kk\189\128y_\249\216p\235@o\28x\161\130\186\221n}\250\245\234\209\174[\132\187\220QstQ\200\160\175\190\202\208\139>\203\148\30\20*\217\240?\157d5\6<B\140{<\227E\207y\164.\204\212bBviNU\149\254\185CNT\186\1594h\147E9\146\199\155\238\143\23\252\146\242wK\199K\178\241\128\167\29\7\3^\179\223\195\185n#dQYOI\205\1722t\142\251\2127\198W\252\14wkWt\163\174\148B6\31H\214\7\254r\192\219\20\177\207{^\167\225ncm\160G\2f|\239'g\157\241\187\25s\232\210\1\186t\n\30\18\233\182\211v\29\238\195\253\218t\186\211\188?%\166M\249\195\184\139\206\186\236ZM\30E\"\201Z'\197\173\128\23\148\176\211\7\222\16$J+\2366\154_\165,K\2025k>\203\143d\21\18\1525a\220o.\185h\200y\179\149\145ZX;\240K\1O\141\164\205\187\6\237\200\r\234\219_\229%\174\197'\127\177g\135\26gOr\215\2344\171\\W\141\250\209w\134]\169\1\223\228\149\157\250\192S#y\222\135\250P\2180\176\23\2^\186\27i\236\245\213\224\173.9\252e\196q\199r\224\11B\243\214v\22\3\143\196\232\241\1907Q\\\164\132V\17346\171\205\236\172S\142\250\214\176\191+2l\130\222k\129\7\5E\5\7\r\218!\206\26\194\205U)\212*\2481C\142:\230\\s\1625\15<\r\201\189\14\233\223\192F\178\190\224\203\227\251\31'\29v\196I\215k\2546Y\177\230S\224\169\178\233\241\182wtn\"#i\196j\226\156\222\175\25q\194\144\211.\215\249\199*Y\190\155\15I\0162\2438hP7\226Mh$\141\4l\156\235\140\230\156s\218\15N\0255Yg2\149\143\245\252m\166\240{\189\224\160}\155*$\155\227\240\2204f\212/\206\251\213\132)3\183\214xH\158\240\150\151\236B)wn\182\170\17\197/\156\r\204\1552\225\138\11\166\\5c\18\177I%\193us\240/\233\138K\24\172\192\159\160\0\0\0\0IEND\174B`\130",
@@ -1665,16 +1692,26 @@ local mainPill = makeInstance("TextButton", {
 	Parent = ScreenGui,
 	Text = "",
 	AutoButtonColor = false,
-	ClipsDescendants = true,
+	ClipsDescendants = false,
 	AnchorPoint = Vector2.new(0.5, 0),
 	Position = UDim2.new(0.5, 0, 0, 14),
-	BackgroundColor3 = Color3.fromRGB(24, 8, 4),
-	BackgroundTransparency = 0.05,
+	BackgroundColor3 = Color3.fromRGB(20, 8, 5),
+	BackgroundTransparency = 0.15,
+	ZIndex = 2,
 })
 makeInstance("UICorner", { Parent = mainPill, CornerRadius = UDim.new(0, 20) })
 
--- Orange fire layer inside the pill. Inset 3px so border strokes render
--- around it. Animated UIGradient rotation + pulsing transparency.
+local borderImage = makeInstance("ImageLabel", {
+	Parent = ScreenGui,
+	BackgroundTransparency = 1,
+	Image = BORDER_ASSET,
+	ScaleType = Enum.ScaleType.Stretch,
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, 0, 0, 4),
+	Size = UDim2.new(0, 400, 0, 300),
+	ZIndex = 1,
+})
+
 local fireLayer = makeInstance("Frame", {
 	Parent = mainPill,
 	BackgroundColor3 = WHITE_COLOR,
@@ -1696,7 +1733,6 @@ local fireLayerGrad = makeInstance("UIGradient", {
 	}),
 })
 
--- Blue flame border. Double stroke with rotating gradients + pulsing.
 local fireStrokeOuter = makeInstance("UIStroke", {
 	Parent = mainPill,
 	Color = Color3.fromRGB(0, 80, 255),
@@ -1736,6 +1772,7 @@ makeInstance("ImageLabel", {
 	Image = N_LOGO_ASSET,
 	Position = UDim2.new(0, 13, 0, 10),
 	Size = UDim2.new(0, 20, 0, 20),
+	ZIndex = 3,
 })
 
 local contentGroup = makeInstance("CanvasGroup", {
@@ -1744,6 +1781,7 @@ local contentGroup = makeInstance("CanvasGroup", {
 	AnchorPoint = Vector2.new(0.5, 0),
 	Position = UDim2.new(0.5, 0, 0, 0),
 	Size = UDim2.new(0, 360, 0, 256),
+	ZIndex = 3,
 })
 
 local brandLabel = makeLabel({
@@ -1752,6 +1790,7 @@ local brandLabel = makeLabel({
 	Font = Enum.Font.BuilderSansBold,
 	Position = UDim2.new(0, 40, 0, 12),
 	Size = UDim2.new(0, 60, 0, 16),
+	ZIndex = 3,
 })
 
 local seasonLabel = makeLabel({
@@ -1759,6 +1798,7 @@ local seasonLabel = makeLabel({
 	Text = "Christmas",
 	Position = UDim2.new(0, 102, 0, 12),
 	Size = UDim2.new(0, 70, 0, 16),
+	ZIndex = 3,
 })
 
 local elapsedLabel = makeLabel({
@@ -1767,12 +1807,14 @@ local elapsedLabel = makeLabel({
 	TextXAlignment = Enum.TextXAlignment.Right,
 	Position = UDim2.new(1, -174, 0, 12),
 	Size = UDim2.new(0, 100, 0, 16),
+	ZIndex = 3,
 })
 
 local statusClip = makeInstance("Frame", {
 	Parent = mainPill,
 	BackgroundTransparency = 1,
 	ClipsDescendants = true,
+	ZIndex = 3,
 })
 local statusClipScale = makeInstance("UIScale", { Parent = statusClip })
 
@@ -1790,6 +1832,7 @@ local progressLabel = makeLabel({
 	TextSize = 24,
 	Font = Enum.Font.BuilderSansExtraBold,
 	Size = UDim2.new(0, 120, 0, 24),
+	ZIndex = 3,
 })
 local progressScale = makeInstance("UIScale", { Parent = progressLabel })
 
@@ -1797,6 +1840,7 @@ local candyRow = makeInstance("Frame", {
 	Parent = mainPill,
 	BackgroundTransparency = 1,
 	Size = UDim2.new(0, 200, 0, 40),
+	ZIndex = 3,
 })
 local candyRowScale = makeInstance("UIScale", { Parent = candyRow })
 
@@ -1826,13 +1870,22 @@ local locationLabel = makeLabel({
 	Size = UDim2.new(0, 200, 0, 16),
 })
 
-local resetTimerLabel = makeLabel({
+local timerFrame = makeInstance("ImageLabel", {
 	Parent = contentGroup,
+	BackgroundTransparency = 1,
+	Image = BORDER_ASSET,
+	ScaleType = Enum.ScaleType.Stretch,
+	Position = UDim2.new(0, 204, 0, 53),
+	Size = UDim2.new(0, 140, 0, 28),
+})
+local resetTimerLabel = makeLabel({
+	Parent = timerFrame,
 	Text = "",
-	TextTransparency = 0.35,
-	TextXAlignment = Enum.TextXAlignment.Right,
-	Position = UDim2.new(0, 204, 0, 59),
-	Size = UDim2.new(0, 140, 0, 16),
+	TextSize = 12,
+	TextTransparency = 0,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	Size = UDim2.new(1, 0, 1, 0),
+	TextScaled = true,
 })
 
 local gainedCandyLabel = makeLabel({
@@ -1907,7 +1960,6 @@ do
 	}
 end
 
--- Auto Christmas Deliveries toggle. Smooth slide + colour tween.
 local deliveriesLabel = makeLabel({
 	Parent = contentGroup,
 	Text = "Auto Christmas Deliveries",
@@ -1960,6 +2012,7 @@ local function createIconButton(xOffset, iconAsset, onActivated)
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.new(1, xOffset, 0, 20),
 		Size = UDim2.new(0, 28, 0, 28),
+		ZIndex = 3,
 	})
 	local img = makeInstance("ImageLabel", {
 		Parent = btn,
@@ -2030,7 +2083,11 @@ Draw = function()
 	local pillWidth = math.round(Mix(360, rightOffset + (48 + GetWidth(candyValueLabel.Text) * 1.21) * 0.5 + 40) / 2)
 		* 2
 
-	mainPill.Size = UDim2.fromOffset(pillWidth, math.round(Mix(256, 40)))
+	local pillHeight = math.round(Mix(256, 40))
+	mainPill.Size = UDim2.fromOffset(pillWidth, pillHeight)
+	borderImage.Size = UDim2.fromOffset(pillWidth + 40, pillHeight + 40)
+	borderImage.Position = UDim2.new(0.5, 0, 0, 14 - 20)
+
 	statusClip.Size = UDim2.fromOffset(curStatusWidth.X + 2, 24)
 	statusClip.Position = UDim2.fromOffset(Mix(16, 40, fold * 2), Mix(35 + 14 * (1 - titleScale), 12))
 	statusClipScale.Scale = Mix(titleScale, 0.65)
@@ -2139,8 +2196,6 @@ GetCount = function()
 	return count .. " left"
 end
 
--- Item delta detection for webhooks. Deltas accumulate and flush every ~15s
--- per item type to prevent spam.
 local DELTA_ITEMS = {
 	{ key = "Candy", display = "Candy", color = 0xFF69B4, emoji = "🍬" },
 	{ key = "Christmas Stocking", display = "Stockings", color = 0xFF3333, emoji = "🧦" },
@@ -2212,7 +2267,7 @@ ShowStatus = function()
 	local titleText = if active and statusText then statusText else "Paused"
 	local countText = if active and GetCount() then GetCount() else ""
 	local portalOpen = workspace:GetAttribute("ChristmasKrampusFight") == "Open"
-	local resetIn = getResetIn()
+	local toNext = getResetIn()
 
 	saveData.Got = (saveData.Got or 0) + math.max(candy - (saveData.Candy or candy), 0)
 	saveData.Candy = candy
@@ -2233,15 +2288,15 @@ ShowStatus = function()
 		else "Press play to continue"
 	locationLabel.Text = locText or "Press play to continue"
 
-	if resetIn > 0 and resetIn < 100000 then
-		local sec = math.floor(resetIn)
+	if toNext >= 0 and toNext < 100000 then
+		local sec = math.floor(toNext)
 		if sec >= 3600 then
-			resetTimerLabel.Text = string.format("New gifts in %d:%02d:%02d", sec // 3600, (sec % 3600) // 60, sec % 60)
+			resetTimerLabel.Text = string.format("Next gift: %d:%02d:%02d", sec // 3600, (sec % 3600) // 60, sec % 60)
 		else
-			resetTimerLabel.Text = string.format("New gifts in %02d:%02d", sec // 60, sec % 60)
+			resetTimerLabel.Text = string.format("Next gift: %02d:%02d", sec // 60, sec % 60)
 		end
 	else
-		resetTimerLabel.Text = ""
+		resetTimerLabel.Text = "Next gift: --:--"
 	end
 
 	gainedCandyLabel.Text = if saveData.Got > 0 then ("+%* this run"):format(Comma(saveData.Got)) else ""
@@ -2367,7 +2422,6 @@ if not getgenv().LagFixed then
 	pcall(ReduceLag)
 end
 
--- Main loop. Gift wave override runs first; normal flow otherwise.
 while task.wait() and getgenv().KaitunId == runId do
 	if getgenv().Kaitun then
 		pcall(sethiddenproperty, localPlayer, "MaxSimulationRadius", 5000)
