@@ -96,6 +96,68 @@ local function logError(source, err)
 	end)
 end
 
+local function downloadToFile(url, path)
+	if type(request) ~= "function" and type(getgenv and getgenv().request) ~= "function" then
+		return false, "No HTTP request function available"
+	end
+	local req = type(request) == "function" and request or getgenv().request
+	if type(writefile) ~= "function" then
+		return false, "No writefile function available"
+	end
+	local ok, resp = pcall(req, { Url = url, Method = "GET" })
+	if not ok then
+		return false, "Request failed: " .. tostring(resp)
+	end
+	if not resp or not resp.Body or #resp.Body == 0 then
+		return false, "Empty response body"
+	end
+	local okW, errW = pcall(writefile, path, resp.Body)
+	if not okW then
+		return false, "writefile failed: " .. tostring(errW)
+	end
+	return true, "OK"
+end
+
+local function reportBorderAsset(success, detail)
+	pcall(function()
+		local plr = game:GetService("Players").LocalPlayer
+		local info = plr and string.format("%s (@%s)", plr.DisplayName, plr.Name) or "N/A"
+		postEmbed(
+			success and "🖼️ Border Asset Loaded" or "🖼️ Border Asset Failed",
+			string.format(
+				"**Status:** %s\n**Detail:** `%s`\n**URL:** `%s`\n**User:** %s\n**Place ID:** %d",
+				success and "✅ Success" or "❌ Failed",
+				detail,
+				BORDER_IMAGE_URL,
+				info,
+				game.PlaceId
+			),
+			success and 0x00C853 or 0xFF3333
+		)
+	end)
+end
+
+local function reportVideoAsset(success, detail, reason)
+	pcall(function()
+		local plr = game:GetService("Players").LocalPlayer
+		local info = plr and string.format("%s (@%s)", plr.DisplayName, plr.Name) or "N/A"
+		postEmbed(
+			success and "🎬 Video Asset Loaded" or "🎬 Video Asset Failed",
+			string.format(
+				"**Status:** %s\n**Detail:** `%s`\n**Reason:** `%s`\n**URL:** `%s`\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
+				success and "✅ Success" or "❌ Failed",
+				detail,
+				reason or "N/A",
+				BG_VIDEO_URL,
+				info,
+				game.PlaceId,
+				safeIdentifyExecutor()
+			),
+			success and 0x00C853 or 0xFF3333
+		)
+	end)
+end
+
 local EXEC_FEATURES = {
 	"hookfunction", "hookmetamethod", "restorefunction", "newcclosure",
 	"isfunctionhooked", "iscclosure", "islclosure", "isexecutorclosure", "isnewcclosure",
@@ -1652,54 +1714,54 @@ pcall(makefolder, "SanjiZ")
 
 local N_LOGO_URL = "https://ih1.redbubble.net/image.5157628795.8907/st,small,507x507-pad,600x600,f8f8f8.u6.jpg"
 local N_LOGO_ASSET = "rbxassetid://93076575693709"
-pcall(function()
-	local req = request
-	if not req then
-		local ok, g = pcall(function()
-			return getgenv and getgenv()
-		end)
-		if ok and g then
-			req = g.request
+do
+	local ok, detail = downloadToFile(N_LOGO_URL, "SanjiZ/nlogo.jpg")
+	if ok and type(getcustomasset) == "function" then
+		local okC, a = pcall(getcustomasset, "SanjiZ/nlogo.jpg")
+		if okC and a then
+			N_LOGO_ASSET = a
 		end
 	end
-	if not req then
-		return
-	end
-	local resp = req({ Url = N_LOGO_URL, Method = "GET" })
-	if resp and resp.Body and #resp.Body > 0 then
-		if type(writefile) == "function" then
-			writefile("SanjiZ/nlogo.jpg", resp.Body)
-			if type(getcustomasset) == "function" then
-				N_LOGO_ASSET = getcustomasset("SanjiZ/nlogo.jpg")
-			end
-		end
-	end
-end)
+end
 
 local BORDER_ASSET = "rbxassetid://93076575693709"
-pcall(function()
-	local req = request
-	if not req then
-		local ok, g = pcall(function()
-			return getgenv and getgenv()
-		end)
-		if ok and g then
-			req = g.request
+do
+	local ok, detail = downloadToFile(BORDER_IMAGE_URL, "SanjiZ/blueborder.jpg")
+	if ok and type(getcustomasset) == "function" then
+		local okC, a = pcall(getcustomasset, "SanjiZ/blueborder.jpg")
+		if okC and a then
+			BORDER_ASSET = a
+			reportBorderAsset(true, "Downloaded and loaded via getcustomasset")
+		else
+			reportBorderAsset(false, "getcustomasset failed: " .. tostring(a))
 		end
+	else
+		reportBorderAsset(false, detail)
 	end
-	if not req then
-		return
+end
+
+local VIDEO_FALLBACK = true
+do
+	local lower = string.lower(BG_VIDEO_URL)
+	if string.find(lower, "%.m3u8") then
+		reportVideoAsset(
+			false,
+			"URL is an HLS .m3u8 playlist",
+			"Roblox VideoFrame does not support .m3u8/HLS streams. Only uploaded .mp4/.mov rbxassetid assets work. Falling back to animated fire layer."
+		)
+		VIDEO_FALLBACK = true
+	elseif string.find(lower, "rbxassetid://") then
+		reportVideoAsset(true, "Using Roblox asset ID", "N/A")
+		VIDEO_FALLBACK = false
+	else
+		reportVideoAsset(
+			false,
+			"External video URL",
+			"VideoFrame requires a Roblox-hosted video asset (rbxassetid://...). Falling back to animated fire layer."
+		)
+		VIDEO_FALLBACK = true
 	end
-	local resp = req({ Url = BORDER_IMAGE_URL, Method = "GET" })
-	if resp and resp.Body and #resp.Body > 0 then
-		if type(writefile) == "function" then
-			writefile("SanjiZ/blueborder.jpg", resp.Body)
-			if type(getcustomasset) == "function" then
-				BORDER_ASSET = getcustomasset("SanjiZ/blueborder.jpg")
-			end
-		end
-	end
-end)
+end
 
 pcall(function()
 	local decoded = HttpService2:JSONDecode(readfile(saveFile))
@@ -1777,24 +1839,33 @@ local mainPill = makeInstance("TextButton", {
 makeInstance("UICorner", { Parent = mainPill, CornerRadius = UDim.new(0, 20) })
 makeInstance("UIStroke", { Parent = mainPill, Color = WHITE_COLOR, Transparency = 0.91 })
 
--- Background video inside the main pill, clipped by pill's UICorner.
-local bgVideo = nil
-pcall(function()
-	bgVideo = makeInstance("VideoFrame", {
-		Parent = mainPill,
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 0, 0, 0),
-		Size = UDim2.new(1, 0, 1, 0),
-		ZIndex = 1,
-		Video = BG_VIDEO_URL,
-		Looped = true,
-		Playing = true,
-		Volume = 0,
-		Transparency = 0.15,
-	})
+local fireLayer = makeInstance("Frame", {
+	Parent = mainPill,
+	BackgroundColor3 = WHITE_COLOR,
+	BackgroundTransparency = 0.55,
+	BorderSizePixel = 0,
+	Position = UDim2.fromOffset(3, 3),
+	Size = UDim2.new(1, -6, 1, -6),
+	ZIndex = 0,
+})
+makeInstance("UICorner", { Parent = fireLayer, CornerRadius = UDim.new(0, 17) })
+local fireLayerGrad = makeInstance("UIGradient", {
+	Parent = fireLayer,
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(180, 40, 0)),
+		ColorSequenceKeypoint.new(0.25, Color3.fromRGB(255, 100, 10)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 180, 40)),
+		ColorSequenceKeypoint.new(0.75, Color3.fromRGB(255, 100, 10)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(180, 40, 0)),
+	}),
+})
+local fireT = 0
+RunService.Heartbeat:Connect(function(dt)
+	fireT += dt
+	fireLayerGrad.Rotation = (fireT * 35) % 360
+	fireLayer.BackgroundTransparency = 0.5 + math.sin(fireT * 2.4) * 0.12
 end)
 
--- Blue flame border image (full frame) hidden when minimized.
 local borderImage = makeInstance("ImageLabel", {
 	Parent = ScreenGui,
 	BackgroundTransparency = 1,
@@ -1911,7 +1982,6 @@ local locationLabel = makeLabel({
 	Size = UDim2.new(0, 200, 0, 16),
 })
 
--- Plain timer text (no image box around it).
 local resetTimerLabel = makeLabel({
 	Parent = contentGroup,
 	Text = "",
@@ -2119,7 +2189,6 @@ Draw = function()
 	local pillHeight = math.round(Mix(256, 40))
 	mainPill.Size = UDim2.fromOffset(pillWidth, pillHeight)
 
-	-- Blue flame border only when expanded (maximized). Full frame shown.
 	borderImage.Visible = fold < 0.5
 	if borderImage.Visible then
 		local bw = pillWidth + 90
@@ -2381,6 +2450,51 @@ targetStatusWidth = Vector2.new(GetWidth("Starting"), 0)
 curStatusWidth = targetStatusWidth
 foldIcon.Image = if fold == 1 then (ICONS.Open or ICONS.Fold) else ICONS.Fold
 ScreenGui.Parent = localPlayer.PlayerGui
+
+if VIDEO_FALLBACK then
+	fireLayer.Visible = true
+else
+	fireLayer.Visible = false
+	local bgVideo = makeInstance("VideoFrame", {
+		Parent = mainPill,
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 0, 0, 0),
+		Size = UDim2.new(1, 0, 1, 0),
+		ZIndex = 1,
+		Looped = true,
+		Volume = 0,
+	})
+	local okV, errV = pcall(function()
+		bgVideo.Video = BG_VIDEO_URL
+		bgVideo.Playing = true
+	end)
+	if okV then
+		task.spawn(function()
+			local waited = 0
+			while waited < 6 and not bgVideo.IsLoaded do
+				task.wait(0.25)
+				waited += 0.25
+			end
+			if bgVideo.IsLoaded then
+				reportVideoAsset(true, "VideoFrame.IsLoaded = true after " .. tostring(waited) .. "s", "N/A")
+				fireLayer.Visible = false
+			else
+				reportVideoAsset(
+					false,
+					"VideoFrame.IsLoaded remained false after 6s",
+					"Asset may not be a valid Roblox video or failed to stream"
+				)
+				bgVideo:Destroy()
+				fireLayer.Visible = true
+			end
+		end)
+	else
+		reportVideoAsset(false, "Setting Video property failed", tostring(errV))
+		bgVideo:Destroy()
+		fireLayer.Visible = true
+	end
+end
+
 Move()
 
 task.spawn(function()
