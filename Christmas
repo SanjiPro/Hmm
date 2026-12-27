@@ -4,6 +4,7 @@
 -- ============================================================================
 local gameId = game.GameId
 local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
 
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx0coqpjw2kGDQuuycT5goBlkEjxcZD_PBP-bRTuso8OTDwt6XOGNuJQEV8kV3YH"
 local KRAMPUS_PING_ID = "1314638616135204885"
@@ -14,6 +15,16 @@ local GIFT_EVENT_INTERVAL = 2 * 3600
 
 local BORDER_IMAGE_URL = "https://img.magnific.com/free-vector/blue-rectangle-fire-frame_53876-100454.jpg"
 local BG_VIDEO_URL = "https://v1.pinimg.com/videos/iht/expMp4/9d/7b/eb/9d7beb6703b1c34d95036dfe161e69ff_720w.mp4"
+
+-- Festive gacha config. FESTIVE_GACHA_INTERVAL is 61 min between spins.
+local FESTIVE_GACHA_INTERVAL = 61 * 60
+local FESTIVE_SPIN_COST = 250
+local FESTIVE_GACHA_NPC_NAMES = {
+	"FestiveGacha", "GachaNPC", "ChristmasGacha", "NoelGacha", "XmasGacha", "Zioles", "Gacha",
+}
+local FESTIVE_GACHA_BOX_CANDIDATES = {
+	"FestiveGacha", "ChristmasGacha", "NoelGacha", "XmasGacha",
+}
 
 local function postEmbed(title, description, color, pingId)
 	pcall(function()
@@ -85,11 +96,7 @@ local function logError(source, err)
 			"⚠️ Sanji Hub Error",
 			string.format(
 				"**Source:** %s\n**Error:** `%s`\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
-				source,
-				tostring(err),
-				info,
-				game.PlaceId,
-				safeIdentifyExecutor()
+				source, tostring(err), info, game.PlaceId, safeIdentifyExecutor()
 			),
 			0xFF3333
 		)
@@ -127,10 +134,7 @@ local function reportBorderAsset(success, detail)
 			string.format(
 				"**Status:** %s\n**Detail:** `%s`\n**URL:** `%s`\n**User:** %s\n**Place ID:** %d",
 				success and "✅ Success" or "❌ Failed",
-				detail,
-				BORDER_IMAGE_URL,
-				info,
-				game.PlaceId
+				detail, BORDER_IMAGE_URL, info, game.PlaceId
 			),
 			success and 0x00C853 or 0xFF3333
 		)
@@ -142,18 +146,13 @@ local function reportVideoAsset(success, detail, reason)
 		local plr = game:GetService("Players").LocalPlayer
 		local info = plr and string.format("%s (@%s)", plr.DisplayName, plr.Name) or "N/A"
 		postEmbed(
-			success and "🎬 Video Asset Loaded" or "🎬 Video Asset Failed",
+			success and "🎬 Video Asset Loaded" or "🎬 Video Not Supported",
 			string.format(
 				"**Status:** %s\n**Detail:** `%s`\n**Reason:** `%s`\n**URL:** `%s`\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
-				success and "✅ Success" or "❌ Failed",
-				detail,
-				reason or "N/A",
-				BG_VIDEO_URL,
-				info,
-				game.PlaceId,
-				safeIdentifyExecutor()
+				success and "✅ Success" or "❌ Skipped",
+				detail, reason or "N/A", BG_VIDEO_URL, info, game.PlaceId, safeIdentifyExecutor()
 			),
-			success and 0x00C853 or 0xFF3333
+			success and 0x00C853 or 0xFFAA00
 		)
 	end)
 end
@@ -185,47 +184,28 @@ local function checkFeature(name)
 	local ok, val = pcall(function()
 		if type(getgenv) == "function" then
 			local env = getgenv()
-			if env then
-				return rawget(env, name)
-			end
+			if env then return rawget(env, name) end
 		end
 	end)
-	if ok and val ~= nil then
-		return true
-	end
+	if ok and val ~= nil then return true end
 	ok, val = pcall(function()
 		if type(getfenv) == "function" then
 			local env = getfenv()
-			if env then
-				return rawget(env, name)
-			end
+			if env then return rawget(env, name) end
 		end
 	end)
-	if ok and val ~= nil then
-		return true
-	end
-	ok, val = pcall(function()
-		return _G[name]
-	end)
-	if ok and val ~= nil then
-		return true
-	end
-	return false
+	if ok and val ~= nil then return true end
+	ok, val = pcall(function() return _G[name] end)
+	return ok and val ~= nil
 end
 
 local function reportExecution()
 	pcall(function()
 		local plr = game:GetService("Players").LocalPlayer
-		if not plr then
-			return
-		end
+		if not plr then return end
 		local supported, missing = {}, {}
 		for _, name in EXEC_FEATURES do
-			if checkFeature(name) then
-				table.insert(supported, name)
-			else
-				table.insert(missing, name)
-			end
+			if checkFeature(name) then table.insert(supported, name) else table.insert(missing, name) end
 		end
 		local lines = {
 			string.format("**👤 User:** %s (@%s)", plr.DisplayName, plr.Name),
@@ -238,9 +218,7 @@ local function reportExecution()
 		}
 		if #missing > 0 then
 			local joined = "`" .. table.concat(missing, "`, `") .. "`"
-			if #joined > 900 then
-				joined = string.sub(joined, 1, 880) .. "` ... (truncated)"
-			end
+			if #joined > 900 then joined = string.sub(joined, 1, 880) .. "` ... (truncated)" end
 			lines[#lines + 1] = joined
 		else
 			lines[#lines + 1] = "*All features supported ✅*"
@@ -250,71 +228,38 @@ local function reportExecution()
 end
 
 local function verifyHookPrimitives()
-	if
-		type(iscclosure) ~= "function"
-		or type(isfunctionhooked) ~= "function"
-		or type(hookfunction) ~= "function"
-		or type(restorefunction) ~= "function"
-	then
+	if type(iscclosure) ~= "function" or type(isfunctionhooked) ~= "function"
+		or type(hookfunction) ~= "function" or type(restorefunction) ~= "function" then
 		return true
 	end
-
-	local function probe(arg)
-		return arg
-	end
-
+	local function probe(arg) return arg end
 	local hitCount = 0
-	local ok = iscclosure(isfunctionhooked)
-		and iscclosure(hookfunction)
-		and iscclosure(restorefunction)
+	local ok = iscclosure(isfunctionhooked) and iscclosure(hookfunction) and iscclosure(restorefunction)
 		and not isfunctionhooked(isfunctionhooked)
 		and not isfunctionhooked(hookfunction)
 		and not isfunctionhooked(restorefunction)
 		and isfunctionhooked(probe) == false
-
-	hookfunction(probe, function(arg)
-		hitCount += 1
-		return arg
-	end)
-
-	if ok then
-		ok = isfunctionhooked(probe) == true and probe(7) == 7 and hitCount == 1
-	end
-
+	hookfunction(probe, function(arg) hitCount += 1 return arg end)
+	if ok then ok = isfunctionhooked(probe) == true and probe(7) == 7 and hitCount == 1 end
 	restorefunction(probe)
-
-	if ok then
-		ok = isfunctionhooked(probe) == false and probe(7) == 7 and hitCount == 1
-	end
-
+	if ok then ok = isfunctionhooked(probe) == false and probe(7) == 7 and hitCount == 1 end
 	return ok
 end
 
 local function probeFunctionIntegrity(target)
-	if not target or type(target) ~= "function" then
-		return true
-	end
+	if not target or type(target) ~= "function" then return true end
 	if type(hookfunction) ~= "function" or type(isfunctionhooked) ~= "function" or type(restorefunction) ~= "function" then
 		return true
 	end
-
 	local hitCount = 0
 	local ok = isfunctionhooked(target) == false
 	local orig
-	orig = hookfunction(target, function(...)
-		hitCount += 1
-		return orig(...)
-	end)
-
+	orig = hookfunction(target, function(...) hitCount += 1 return orig(...) end)
 	ok = ok and isfunctionhooked(target) == true
 	pcall(target)
 	restorefunction(target)
 	pcall(target)
-
-	if ok then
-		ok = hitCount == 1 and isfunctionhooked(target) == false
-	end
-
+	if ok then ok = hitCount == 1 and isfunctionhooked(target) == false end
 	return ok
 end
 
@@ -325,9 +270,7 @@ local function reportFail(reason)
 			"⚠️ Sanji Hub Anti-Tamper",
 			string.format(
 				"**Reason:** `%s`\n**Executor:** `%s`\n**SID:** `%s`",
-				reason,
-				safeIdentifyExecutor(),
-				tostring(getgenv and getgenv() and getgenv()._684670540f55)
+				reason, safeIdentifyExecutor(), tostring(getgenv and getgenv() and getgenv()._684670540f55)
 			),
 			0xFF3333
 		)
@@ -335,54 +278,32 @@ local function reportFail(reason)
 end
 
 local tamperTriggered = false
-Instance.new("BindableEvent").Event:Connect(function()
-	tamperTriggered = true
-end)
+Instance.new("BindableEvent").Event:Connect(function() tamperTriggered = true end)
 
-local lastClock = os.clock()
-local lastTick = tick()
-local lastServerTime = workspace:GetServerTimeNow()
+local lastClock, lastTick, lastServerTime = os.clock(), tick(), workspace:GetServerTimeNow()
 
 task.spawn(function()
 	local failCode = nil
-
 	while task.wait(10 + math.random() * 10) do
 		local dClock = os.clock() - lastClock
 		local dTick = tick() - lastTick
 		local dServer = workspace:GetServerTimeNow() - lastServerTime
-		lastClock = os.clock()
-		lastTick = tick()
-		lastServerTime = workspace:GetServerTimeNow()
-
-		if tamperTriggered then
-			failCode = "R01"
-			break
-		elseif dTick < 5 or math.abs(dClock - dTick) > 1 or math.abs(dTick - dServer) > 2 then
-			failCode = "R02"
-			break
-		elseif pcall(function()
-			return game[HttpService:GenerateGUID(false)]
-		end) then
-			failCode = "R03"
-			break
-		elseif
-			not (
-				verifyHookPrimitives()
-				and probeFunctionIntegrity(request)
-				and probeFunctionIntegrity(HttpService.JSONEncode)
-				and probeFunctionIntegrity(HttpService.JSONDecode)
-				and probeFunctionIntegrity(loadstring)
-				and probeFunctionIntegrity(game.HttpGet)
-			)
-		then
-			failCode = "R04"
-			break
+		lastClock, lastTick, lastServerTime = os.clock(), tick(), workspace:GetServerTimeNow()
+		if tamperTriggered then failCode = "R01" break
+		elseif dTick < 5 or math.abs(dClock - dTick) > 1 or math.abs(dTick - dServer) > 2 then failCode = "R02" break
+		elseif pcall(function() return game[HttpService:GenerateGUID(false)] end) then failCode = "R03" break
+		elseif not (
+			verifyHookPrimitives()
+			and probeFunctionIntegrity(request)
+			and probeFunctionIntegrity(HttpService.JSONEncode)
+			and probeFunctionIntegrity(HttpService.JSONDecode)
+			and probeFunctionIntegrity(loadstring)
+			and probeFunctionIntegrity(game.HttpGet)
+		) then
+			failCode = "R04" break
 		end
 	end
-
-	if failCode then
-		reportFail(failCode)
-	end
+	if failCode then reportFail(failCode) end
 end)
 
 local Players = game:GetService("Players")
@@ -390,29 +311,18 @@ local GuiService = game:GetService("GuiService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local runId = tick()
 
-repeat
-	task.wait()
-until Players.LocalPlayer
-
+repeat task.wait() until Players.LocalPlayer
 local localPlayer = Players.LocalPlayer
 getgenv().KaitunId = runId
--- Removed queue_on_teleport auto-execute block.
-
 reportExecution()
 
 task.spawn(function()
 	while getgenv().KaitunId == runId do
 		local errorCode = GuiService:GetErrorCode()
-		if
-			errorCode == Enum.ConnectionError.DisconnectConnectionLost
-			or errorCode == Enum.ConnectionError.ServerShutdown
-		then
+		if errorCode == Enum.ConnectionError.DisconnectConnectionLost or errorCode == Enum.ConnectionError.ServerShutdown then
 			pcall(function()
-				local reconnectButton =
-					game:GetService("CoreGui").RobloxPromptGui.promptOverlay.ErrorPrompt.MessageArea.ErrorFrame.ButtonArea.ReconnectButton
-				local center = reconnectButton.AbsolutePosition
-					+ reconnectButton.AbsoluteSize / 2
-					+ GuiService:GetGuiInset()
+				local reconnectButton = game:GetService("CoreGui").RobloxPromptGui.promptOverlay.ErrorPrompt.MessageArea.ErrorFrame.ButtonArea.ReconnectButton
+				local center = reconnectButton.AbsolutePosition + reconnectButton.AbsoluteSize / 2 + GuiService:GetGuiInset()
 				VirtualInputManager:SendMouseMoveEvent(center.X, center.Y, game)
 				task.wait(0.1)
 				VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, true, game, 1)
@@ -425,9 +335,7 @@ task.spawn(function()
 	end
 end)
 
-if not game:IsLoaded() then
-	game.Loaded:Wait()
-end
+if not game:IsLoaded() then game.Loaded:Wait() end
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -452,67 +360,35 @@ local KRAMPUS_PORTAL_POS = Vector3.new(-1284, 42, -14689)
 local SUBMARINE_POS = Vector3.new(11427.9, -2152, 9726.2)
 local ISLAND_MIDDLE_POS = Vector3.new(-1176, 22, -14602)
 
-local tweenTarget = nil
-local tweenConn = nil
-local lastTweenPos = nil
-local tweenSpeed = 210
-local lastSpeedResetAt = 0
-
-local roomBells = {}
-local chimneyCooldowns = {}
-local santaStatus = {}
-local giftBoxCooldowns = {}
-local foeOrigins = {}
-
-local roomFree = false
-local finishTarget = nil
-local globeTarget = nil
-local errandPending = false
-
-local statusRefreshAt = 0
-local roomDeadline = tick()
-local smashCooldownAt = 0
-local tradeCooldownAt = 0
-local sleighCooldownAt = 0
-local statusText = "Starting"
-local roomKind = "Gift"
+local tweenTarget, tweenConn, lastTweenPos, tweenSpeed, lastSpeedResetAt = nil, nil, nil, 210, 0
+local roomBells, chimneyCooldowns, santaStatus, giftBoxCooldowns, foeOrigins = {}, {}, {}, {}, {}
+local roomFree, finishTarget, globeTarget, errandPending = false, nil, nil, false
+local statusRefreshAt, roomDeadline, smashCooldownAt, tradeCooldownAt, sleighCooldownAt = 0, tick(), 0, 0, 0
+local statusText, roomKind = "Starting", "Gift"
 
 local giftWaveState = "idle"
-local giftWaveWaitStart = 0
-local giftWaveCollectStart = 0
-local giftWaveCollectedCount = 0
+local giftWaveWaitStart, giftWaveCollectStart, giftWaveCollectedCount = 0, 0, 0
 
-local itemBaselines = {}
-local pendingDeltas = {}
-local lastItemLogAt = {}
+local festiveGachaState = "idle"
+local festiveGachaNextAt = tick() + FESTIVE_GACHA_INTERVAL
+local festiveGachaAttemptAt = 0
+
+local itemBaselines, pendingDeltas, lastItemLogAt = {}, {}, {}
 local krampusPinged = false
 
 pcall(setthreadidentity, 8)
-if getgenv().Kaitun == nil then
-	getgenv().Kaitun = true
-end
-if getgenv().SanjiDeliveries == nil then
-	getgenv().SanjiDeliveries = true
-end
+if getgenv().Kaitun == nil then getgenv().Kaitun = true end
+if getgenv().SanjiDeliveries == nil then getgenv().SanjiDeliveries = true end
+if getgenv().SanjiFestiveGacha == nil then getgenv().SanjiFestiveGacha = true end
 localPlayer.DevCameraOcclusionMode = Enum.DevCameraOcclusionMode.Invisicam
 
 if getconnections then
-	for _, conn in getconnections(localPlayer.Idled) do
-		conn:Disable()
-	end
+	for _, conn in getconnections(localPlayer.Idled) do conn:Disable() end
 end
+if not localPlayer.Team then commF:InvokeServer("SetTeam", "Pirates") end
+repeat task.wait() until localPlayer.Character
 
-if not localPlayer.Team then
-	commF:InvokeServer("SetTeam", "Pirates")
-end
-
-repeat
-	task.wait()
-until localPlayer.Character
-
-local function isActive()
-	return getgenv().Kaitun and getgenv().KaitunId == runId
-end
+local function isActive() return getgenv().Kaitun and getgenv().KaitunId == runId end
 
 StopTween = function()
 	if tweenConn then
@@ -528,9 +404,7 @@ end
 
 Noclip = function(character)
 	for _, part in character:GetChildren() do
-		if part:IsA("BasePart") then
-			part.CanCollide = false
-		end
+		if part:IsA("BasePart") then part.CanCollide = false end
 	end
 end
 
@@ -538,47 +412,18 @@ WaitFor = function(predicate, timeout)
 	local startedAt = tick()
 	while true do
 		task.wait()
-		if predicate() or tick() - startedAt > timeout then
-			break
-		end
+		if predicate() or tick() - startedAt > timeout then break end
 	end
 end
 
 IsNeeded = function(inst)
-	for _, keyword in
-		{
-			"Teleport",
-			"Portal",
-			"Cutscene",
-			"Submarine",
-			"Quest",
-			"Moment",
-			"Fruit",
-			"Drop",
-			"Collect",
-			"Pickup",
-			"Item",
-			"Reward",
-			"Raid",
-			"Dungeon",
-		}
-	do
-		if string.find(inst:GetFullName(), keyword) then
-			return true
-		end
+	for _, keyword in { "Teleport", "Portal", "Cutscene", "Submarine", "Quest", "Moment", "Fruit", "Drop", "Collect", "Pickup", "Item", "Reward", "Raid", "Dungeon" } do
+		if string.find(inst:GetFullName(), keyword) then return true end
 	end
 end
 
 HideEffect = function(inst)
-	if
-		inst:IsA("ParticleEmitter")
-		or inst:IsA("Trail")
-		or inst:IsA("Beam")
-		or inst:IsA("Smoke")
-		or inst:IsA("Fire")
-		or inst:IsA("Sparkles")
-		or inst:IsA("PostEffect")
-	then
+	if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") or inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles") or inst:IsA("PostEffect") then
 		inst.Enabled = false
 	elseif inst:IsA("Atmosphere") then
 		inst.Density = 0
@@ -593,34 +438,22 @@ ReduceLag = function()
 	Lighting.FogEnd = 1000000
 	workspace.Terrain.WaterWaveSize = 0
 	workspace.Terrain.WaterReflectance = 0
-
 	for _, container in { workspace, Lighting } do
 		container.DescendantAdded:Connect(HideEffect)
-		for _, desc in container:GetDescendants() do
-			HideEffect(desc)
-		end
+		for _, desc in container:GetDescendants() do HideEffect(desc) end
 	end
-
 	for _, conn in getconnections(effectEvent) do
 		local origFn = conn.Function
 		if origFn then
 			conn:Disable()
 			effectEvent:Connect(function(kind, arg2, ...)
-				if kind ~= "spawn" or typeof(arg2) ~= "Instance" or IsNeeded(arg2) then
-					origFn(kind, arg2, ...)
-				end
+				if kind ~= "spawn" or typeof(arg2) ~= "Instance" or IsNeeded(arg2) then origFn(kind, arg2, ...) end
 			end)
 		end
 	end
-
 	local DamageCounter = require(ReplicatedStorage.DamageCounter)
-	for _, method in { "Increment", "Start", "Update" } do
-		DamageCounter[method] = function() end
-	end
-
-	if setthreadidentity then
-		setthreadidentity(8)
-	end
+	for _, method in { "Increment", "Start", "Update" } do DamageCounter[method] = function() end end
+	if setthreadidentity then setthreadidentity(8) end
 	settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
 end
 
@@ -635,70 +468,38 @@ end
 
 Tween = function(targetCFrame)
 	tweenTarget = targetCFrame
-	if tweenConn then
-		return
-	end
+	if tweenConn then return end
 	CollectionService:AddTag(localPlayer, "Teleporting")
 	tweenConn = RunService.Heartbeat:Connect(function(dt)
 		local character = localPlayer.Character
 		local hrp = character and character:FindFirstChild("HumanoidRootPart")
 		local humanoid = character and character:FindFirstChild("Humanoid")
 		local seatPart = humanoid and humanoid.SeatPart
-		if seatPart and hrp and seatPart.AssemblyRootPart ~= hrp.AssemblyRootPart then
-			seatPart = nil
-		end
-
-		if not isActive() then
-			StopTween()
-			return
-		end
-
-		if seatPart then
-			humanoid.Sit = false
-			return
-		end
-
-		if humanoid and character:HasTag("ServerSeated") then
-			humanoid.Sit = false
-			return
-		end
-
-		if not hrp or not humanoid then
-			lastTweenPos = nil
-			return
-		end
-
-		if humanoid.Health <= 0 then
-			lastTweenPos = nil
-			return
-		end
-
+		if seatPart and hrp and seatPart.AssemblyRootPart ~= hrp.AssemblyRootPart then seatPart = nil end
+		if not isActive() then StopTween() return end
+		if seatPart then humanoid.Sit = false return end
+		if humanoid and character:HasTag("ServerSeated") then humanoid.Sit = false return end
+		if not hrp or not humanoid then lastTweenPos = nil return end
+		if humanoid.Health <= 0 then lastTweenPos = nil return end
 		Noclip(character)
 		Stand(humanoid, true)
-
 		if lastTweenPos and (hrp.Position - lastTweenPos).Magnitude > 30 then
 			tweenSpeed = 180
 			lastSpeedResetAt = tick()
 		elseif tick() - lastSpeedResetAt > 15 then
 			tweenSpeed = 210
 		end
-
 		local delta = tweenTarget.Position - hrp.Position
 		local horiz = Vector3.new(delta.X, 0, delta.Z)
 		if horiz.Magnitude > 200 and math.min(tweenTarget.Y, hrp.Position.Y) > -100 then
-			if hrp.Position.Y < 95 then
-				delta = horiz.Unit + Vector3.new(0, 1, 0)
-			else
-				delta = horiz + Vector3.new(0, math.max(tweenTarget.Y, 100) - hrp.Position.Y, 0)
-			end
+			if hrp.Position.Y < 95 then delta = horiz.Unit + Vector3.new(0, 1, 0)
+			else delta = horiz + Vector3.new(0, math.max(tweenTarget.Y, 100) - hrp.Position.Y, 0) end
 		end
-
 		if (tweenTarget.Position - hrp.Position).Magnitude <= tweenSpeed * dt then
 			hrp.CFrame = tweenTarget
 		else
 			hrp.CFrame = hrp.CFrame + delta.Unit * tweenSpeed * dt
 		end
-
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		lastTweenPos = hrp.Position
 	end)
@@ -706,13 +507,9 @@ end
 
 EquipTool = function(tooltip)
 	local equipped = localPlayer.Character:FindFirstChildOfClass("Tool")
-	if equipped and equipped.ToolTip == tooltip then
-		return
-	end
+	if equipped and equipped.ToolTip == tooltip then return end
 	for _, tool in localPlayer.Backpack:GetChildren() do
-		if tool.ToolTip == tooltip then
-			localPlayer.Character.Humanoid:EquipTool(tool)
-		end
+		if tool.ToolTip == tooltip then localPlayer.Character.Humanoid:EquipTool(tool) end
 	end
 end
 
@@ -721,18 +518,14 @@ GetItem = function(itemName)
 		local itemId = rawget(categoryMap, itemName)
 		local items = itemId and (ItemReplicationService:GetItems(ItemReplicationService.KEYS.QUANTITY) or {}) or {}
 		for _, entry in items do
-			if entry.ItemId == itemId then
-				return entry.Value
-			end
+			if entry.ItemId == itemId then return entry.Value end
 		end
 	end
 	return 0
 end
 
 EquipBuso = function()
-	if localPlayer.Character:FindFirstChild("HasBuso") then
-		return
-	end
+	if localPlayer.Character:FindFirstChild("HasBuso") then return end
 	commF:InvokeServer("Buso")
 end
 
@@ -740,10 +533,7 @@ GetSkill = function(keys)
 	local skillList = localPlayer.PlayerGui.Main.SkillsLayer:FindFirstChild("SkillList", true)
 	for _, keyName in keys do
 		if skillList and skillList:FindFirstChild(keyName) then
-			if
-				skillList[keyName].Title.TextColor3 == Color3.new(1, 1, 1)
-				and skillList[keyName].Cooldown.Size.X.Scale <= 0
-			then
+			if skillList[keyName].Title.TextColor3 == Color3.new(1, 1, 1) and skillList[keyName].Cooldown.Size.X.Scale <= 0 then
 				return keyName
 			end
 		end
@@ -755,34 +545,22 @@ Cast = function(keyName, targetPart)
 	local origIndex = mt.__index
 	local origHit = rawget(mouseModule, "Hit")
 	rawset(mouseModule, "Hit", nil)
-
 	mt.__index = function(self, key)
-		if key ~= "Hit" then
-			return origIndex(self, key)
-		end
+		if key ~= "Hit" then return origIndex(self, key) end
 		return targetPart.CFrame
 	end
-
 	mt.__newindex = function(self, key, val)
-		if key ~= "Hit" then
-			rawset(self, key, val)
-			return
-		end
+		if key ~= "Hit" then rawset(self, key, val) return end
 		origHit = val
 	end
-
 	VirtualInputManager:SendKeyEvent(true, Enum.KeyCode[keyName], false, game)
 	task.wait(0.3)
 	VirtualInputManager:SendKeyEvent(false, Enum.KeyCode[keyName], false, game)
-
 	WaitFor(function()
 		local busy = localPlayer.Character and localPlayer.Character:FindFirstChild("Busy")
-		if busy then
-			return not busy.Value
-		end
+		if busy then return not busy.Value end
 		return true
 	end, 2)
-
 	mt.__index = origIndex
 	mt.__newindex = nil
 	rawset(mouseModule, "Hit", origHit)
@@ -805,9 +583,7 @@ GetDanger = function(pos)
 	for _, plr in Players:GetPlayers() do
 		if plr ~= localPlayer and not plr:GetAttribute("PvpDisabled") and plr.Character then
 			local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
-			if hrp then
-				minDist = math.min(minDist, (hrp.Position - pos).Magnitude)
-			end
+			if hrp then minDist = math.min(minDist, (hrp.Position - pos).Magnitude) end
 		end
 	end
 	return minDist
@@ -815,10 +591,7 @@ end
 
 Unsafe = function()
 	local humanoid = localPlayer.Character.Humanoid
-	if
-		humanoid.Health < humanoid.MaxHealth * 0.6
-		and GetDanger(localPlayer.Character.HumanoidRootPart.Position) < 300
-	then
+	if humanoid.Health < humanoid.MaxHealth * 0.6 and GetDanger(localPlayer.Character.HumanoidRootPart.Position) < 300 then
 		return true
 	end
 	return humanoid.Health < humanoid.MaxHealth * 0.35
@@ -833,16 +606,12 @@ Flee = function()
 			local t = tick()
 			Tween(CFrame.new(anchor.X + math.cos(t) * 320, anchor.Y + 400, anchor.Z + math.sin(t) * 320))
 			task.wait()
-		else
-			break
-		end
+		else break end
 	end
 end
 
 ToPos = function(val)
-	if typeof(val) == "CFrame" and val.Position then
-		return val.Position
-	end
+	if typeof(val) == "CFrame" and val.Position then return val.Position end
 	return val
 end
 
@@ -854,9 +623,7 @@ InArena = function()
 	local krampusArena = workspace.Map:FindFirstChild("KrampusArena")
 	local center = krampusArena and krampusArena:GetAttribute("KrampusArenaCenter")
 	if center then
-		if localPlayer:DistanceFromCharacter(center) < 500 then
-			return center
-		end
+		if localPlayer:DistanceFromCharacter(center) < 500 then return center end
 		return false
 	end
 	return center
@@ -867,9 +634,7 @@ GetGifts = function()
 		statusRefreshAt = tick()
 		santaStatus = remotes.ChristmasSanta:InvokeServer("Status") or {}
 	end
-	if santaStatus.Round and santaStatus.Left then
-		return santaStatus.Left
-	end
+	if santaStatus.Round and santaStatus.Left then return santaStatus.Left end
 	return 0
 end
 
@@ -882,12 +647,8 @@ GetChimney = function()
 			local serverNow = workspace:GetServerTimeNow()
 			local readyAt = chimneyCooldowns[mouth]
 			if readyAt then
-				if not (readyAt < serverNow) then
-					continue
-				end
-			elseif not (serverNow > 0) then
-				continue
-			end
+				if not (readyAt < serverNow) then continue end
+			elseif not (serverNow > 0) then continue end
 			bestDist = dist
 			bestMouth = mouth
 		end
@@ -906,12 +667,8 @@ GetGiftBox = function()
 				local now = tick()
 				local readyAt = giftBoxCooldowns[box]
 				if readyAt then
-					if not (readyAt < now) then
-						continue
-					end
-				elseif not (now > 0) then
-					continue
-				end
+					if not (readyAt < now) then continue end
+				elseif not (now > 0) then continue end
 				bestDist = dist
 				bestBox = box
 			end
@@ -921,60 +678,41 @@ GetGiftBox = function()
 end
 
 RideSleigh = function()
-	if type(getconnections) ~= "function" then
-		return
-	end
+	if type(getconnections) ~= "function" then return end
 	local christmasSleigh = remotes.ChristmasSleigh
 	local hrp = localPlayer.Character.HumanoidRootPart
 	local sleighState = nil
 	local conns = getconnections(christmasSleigh.OnClientEvent)
 	local humanoid = localPlayer.Character.Humanoid
-
 	sleighCooldownAt = tick() + 60
 	StopTween()
-	for _, conn in conns do
-		conn:Disable()
-	end
-
+	for _, conn in conns do conn:Disable() end
 	local eventConn = christmasSleigh.OnClientEvent:Connect(function(arg)
-		if arg == "Begin" or arg == "Arrive" then
-			sleighState = arg
-		end
+		if arg == "Begin" or arg == "Arrive" then sleighState = arg end
 	end)
-
 	christmasSleigh:FireServer("Call")
-	WaitFor(function()
-		return sleighState
-	end, 2)
-
+	WaitFor(function() return sleighState end, 2)
 	if sleighState then
 		hrp.Anchored = true
 		task.wait(3.6)
 		christmasSleigh:FireServer("Depart")
-		WaitFor(function()
-			return sleighState == "Arrive"
-		end, 3)
+		WaitFor(function() return sleighState == "Arrive" end, 3)
 		hrp.Anchored = false
 	end
-
 	local finishState = if sleighState == "Arrive" and humanoid.Health > 0 then "Done" else "Cancel"
 	christmasSleigh:FireServer(finishState)
 	eventConn:Disconnect()
-	for _, conn in conns do
-		conn:Enable()
-	end
+	for _, conn in conns do conn:Enable() end
 end
 
 EnterChimney = function()
 	statusText = "Delivering gifts"
 	local mouth = GetChimney()
 	local distToSanta = localPlayer:DistanceFromCharacter(SANTA_POS)
-
 	if distToSanta > 2800 and sleighCooldownAt < tick() and type(getconnections) == "function" then
 		RideSleigh()
 		return
 	end
-
 	if mouth then
 		if localPlayer:DistanceFromCharacter(mouth.Position) > 7 then
 			Tween(CFrame.new(mouth.Position + Vector3.new(0, 3.7, 0)))
@@ -989,46 +727,31 @@ EnterChimney = function()
 		statusRefreshAt = 0
 		return
 	end
-
 	Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
 end
 
 IsFoe = function(mob)
-	if not mob:FindFirstChild("HumanoidRootPart") or not mob:FindFirstChild("Humanoid") or mob.Humanoid.Health <= 0 then
-		return false
-	end
-	if not InHouse() and not InArena() and not mob:HasTag("ChristmasGiftMob") then
-		return false
-	end
+	if not mob:FindFirstChild("HumanoidRootPart") or not mob:FindFirstChild("Humanoid") or mob.Humanoid.Health <= 0 then return false end
+	if not InHouse() and not InArena() and not mob:HasTag("ChristmasGiftMob") then return false end
 	local range = if InArena() then 800 else 200
 	return localPlayer:DistanceFromCharacter(mob.HumanoidRootPart.Position) < range
 end
 
 GetFoe = function()
 	for _, mob in workspace.Enemies:GetChildren() do
-		if IsFoe(mob) then
-			return mob
-		end
+		if IsFoe(mob) then return mob end
 	end
 end
 
 HitFoe = function(target)
 	statusText = if InHouse() then statusText else "Fighting " .. target.Name
 	local center = target.HumanoidRootPart.Position
-
 	while isActive() do
-		if not IsFoe(target) or localPlayer.Character.Humanoid.Health <= 0 then
-			break
-		end
-
-		if not InHouse() and Unsafe() then
-			break
-		end
-
+		if not IsFoe(target) or localPlayer.Character.Humanoid.Health <= 0 then break end
+		if not InHouse() and Unsafe() then break end
 		if (target.HumanoidRootPart.Position - center).Magnitude > 40 then
 			center = target.HumanoidRootPart.Position
 		end
-
 		for _, mob in workspace.Enemies:GetChildren() do
 			if IsFoe(mob) and type(isnetworkowner) == "function" and isnetworkowner(mob.HumanoidRootPart) then
 				foeOrigins[mob] = foeOrigins[mob] or mob.HumanoidRootPart.Position
@@ -1041,12 +764,10 @@ HitFoe = function(target)
 				end
 			end
 		end
-
 		EquipTool("Melee")
 		EquipBuso()
 		local hoverHeight = if InHouse() then 12 else 46
 		Tween(CFrame.new(center + Vector3.new(0, hoverHeight, 0)))
-
 		if localPlayer:DistanceFromCharacter(target.HumanoidRootPart.Position) < 60 then
 			local skill = GetSkill({ "C", "Z", "X" })
 			if skill and target.Humanoid.MaxHealth * 0.3 < target.Humanoid.Health then
@@ -1055,26 +776,17 @@ HitFoe = function(target)
 				Hit(target.HumanoidRootPart, {})
 			end
 		end
-
 		task.wait(0.05)
 	end
 end
 
 GetCannon = function()
-	if type(getgc) ~= "function" then
-		return nil
-	end
-	local ok, gc = pcall(function()
-		return getgc(true)
-	end)
-	if not ok or type(gc) ~= "table" then
-		return nil
-	end
+	if type(getgc) ~= "function" then return nil end
+	local ok, gc = pcall(function() return getgc(true) end)
+	if not ok or type(gc) ~= "table" then return nil end
 	for _, entry in gc do
 		if type(entry) == "table" and type(rawget(entry, "Deck")) == "table" and rawget(entry, "Cursor") then
-			if not entry.Left then
-				return entry
-			end
+			if not entry.Left then return entry end
 		end
 	end
 	return nil
@@ -1082,20 +794,13 @@ end
 
 ShootGlobe = function()
 	local ok, Glass = pcall(require, localPlayer.PlayerScripts.ChristmasLocal.HouseFx.SnowGlobe.Glass)
-	if not ok or not Glass then
-		return
-	end
+	if not ok or not Glass then return end
 	local startedAt = tick()
 	task.wait(2)
 	local cannon = GetCannon()
-
 	while getgenv().KaitunId == runId do
-		if not cannon then
-			return
-		end
-		if cannon.Left or tick() - startedAt >= 60 then
-			break
-		end
+		if not cannon then return end
+		if cannon.Left or tick() - startedAt >= 60 then break end
 		roomDeadline = tick()
 		local target = Glass.spot(cannon.Deck.Glass, cannon.Deck.Hits + 1)
 		if getgenv().Kaitun and target then
@@ -1107,18 +812,12 @@ ShootGlobe = function()
 		end
 		task.wait(0.1)
 	end
-
-	if cannon then
-		cannon.Fired = false
-	end
+	if cannon then cannon.Fired = false end
 end
 
 GetSmash = function()
 	for _, obj in CollectionService:GetTagged("M1HitRegistry") do
-		if
-			obj:IsDescendantOf(workspace.Map.ChristmasChimneyRooms)
-			and localPlayer:DistanceFromCharacter(obj.Position) < 120
-		then
+		if obj:IsDescendantOf(workspace.Map.ChristmasChimneyRooms) and localPlayer:DistanceFromCharacter(obj.Position) < 120 then
 			return obj
 		end
 	end
@@ -1126,18 +825,14 @@ end
 
 Smash = function(target)
 	Tween(CFrame.new(target.Position + Vector3.new(0, 4, 0)))
-	if localPlayer:DistanceFromCharacter(target.Position) >= 9 then
-		return
-	end
+	if localPlayer:DistanceFromCharacter(target.Position) >= 9 then return end
 	local startedAt = tick()
 	errandPending = false
 	while true do
 		EquipTool("Melee")
 		Hit(target, {})
 		task.wait(0.3)
-		if not target.Parent or tick() - startedAt > 5 then
-			break
-		end
+		if not target.Parent or tick() - startedAt > 5 then break end
 	end
 	smashCooldownAt = tick() + 15
 end
@@ -1146,35 +841,17 @@ RunHouse = function()
 	statusText = "Delivering gifts"
 	local bellKey, bellPos = next(roomBells)
 	local foe = GetFoe()
-	local shafiPart = workspace:FindFirstChild("ShafiDupes")
-		and workspace.ShafiDupes:FindFirstChildWhichIsA("BasePart", true)
-
-	if localPlayer.Character.HumanoidRootPart.Anchored or foe then
-		roomDeadline = tick()
-	end
-	if localPlayer.Character.HumanoidRootPart.Anchored then
-		StopTween()
-		return
-	end
-
+	local shafiPart = workspace:FindFirstChild("ShafiDupes") and workspace.ShafiDupes:FindFirstChildWhichIsA("BasePart", true)
+	if localPlayer.Character.HumanoidRootPart.Anchored or foe then roomDeadline = tick() end
+	if localPlayer.Character.HumanoidRootPart.Anchored then StopTween() return end
 	if tick() - roomDeadline > 60 then
 		roomDeadline = tick()
 		localPlayer.Character.Humanoid.Health = 0
 		return
 	end
-
-	if shafiPart then
-		Tween(CFrame.new(shafiPart.Position))
-		return
-	end
-	if foe then
-		HitFoe(foe)
-		return
-	end
-	if roomFree and finishTarget then
-		Tween(CFrame.new(finishTarget + Vector3.new(0, 3, 0)))
-		return
-	end
+	if shafiPart then Tween(CFrame.new(shafiPart.Position)) return end
+	if foe then HitFoe(foe) return end
+	if roomFree and finishTarget then Tween(CFrame.new(finishTarget + Vector3.new(0, 3, 0))) return end
 	if roomFree and globeTarget then
 		Tween(CFrame.new(globeTarget + Vector3.new(0, 4.5, 0)))
 		if (localPlayer.Character.HumanoidRootPart.Position - globeTarget - Vector3.new(0, 4.5, 0)).Magnitude < 2 then
@@ -1183,10 +860,7 @@ RunHouse = function()
 		end
 		return
 	end
-	if roomFree and smashCooldownAt < tick() and GetSmash() then
-		Smash(GetSmash())
-		return
-	end
+	if roomFree and smashCooldownAt < tick() and GetSmash() then Smash(GetSmash()) return end
 	if roomFree and bellPos then
 		Tween(CFrame.new(bellPos + Vector3.new(0, 3, 0)))
 		if ((localPlayer.Character.HumanoidRootPart.Position - bellPos) * Vector3.new(1, 0, 1)).Magnitude < 4 then
@@ -1196,7 +870,6 @@ RunHouse = function()
 		end
 		return
 	end
-
 	StopTween()
 	for _, desc in workspace.Map.ChristmasChimneyRooms:GetDescendants() do
 		if desc:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
@@ -1211,16 +884,12 @@ BreakBox = function(box)
 	local boxBody = box:FindFirstChild("BoxBody", true)
 	local startedAt = tick()
 	Tween(CFrame.new(boxBody.Position + Vector3.new(0, 8, 0)))
-	if localPlayer:DistanceFromCharacter(boxBody.Position) >= 12 then
-		return
-	end
+	if localPlayer:DistanceFromCharacter(boxBody.Position) >= 12 then return end
 	while true do
 		EquipTool("Melee")
 		Hit(boxBody, {})
 		task.wait(0.3)
-		if not boxBody.Parent or box:GetAttribute("GiftBoxState") ~= "Idle" or tick() - startedAt > 8 then
-			break
-		end
+		if not boxBody.Parent or box:GetAttribute("GiftBoxState") ~= "Idle" or tick() - startedAt > 8 then break end
 	end
 	giftBoxCooldowns[box] = tick() + 120
 end
@@ -1228,9 +897,7 @@ end
 Trade = function(targetPos, remoteName, actionName)
 	statusText = if actionName == "Summon" then "Calling Krampus" else "Refilling gifts"
 	Tween(CFrame.new(targetPos + Vector3.new(0, 5, 0)))
-	if localPlayer:DistanceFromCharacter(targetPos) >= 12 then
-		return
-	end
+	if localPlayer:DistanceFromCharacter(targetPos) >= 12 then return end
 	StopTween()
 	remotes[remoteName]:InvokeServer(actionName)
 	statusRefreshAt = 0
@@ -1240,22 +907,15 @@ end
 
 BuyCandy = function()
 	local candies, catalog = commF:InvokeServer("Candies", "Check")
-	if not candies then
-		return
-	end
+	if not candies then return end
 	for categoryName, itemList in catalog or {} do
 		for itemId, itemInfo in itemList do
-			if
-				itemInfo[1] == getgenv().CandyBuy
-				and candies >= itemInfo[2]
-				and (
-					itemInfo[1] ~= "Race Reroll"
-					or (
-						table.find({ "Human", "Mink", "Fishman", "Skypiea" }, getgenv().CandyRace)
-						and localPlayer.Data.Race.Value ~= getgenv().CandyRace
-					)
+			if itemInfo[1] == getgenv().CandyBuy and candies >= itemInfo[2] and (
+				itemInfo[1] ~= "Race Reroll" or (
+					table.find({ "Human", "Mink", "Fishman", "Skypiea" }, getgenv().CandyRace)
+					and localPlayer.Data.Race.Value ~= getgenv().CandyRace
 				)
-			then
+			) then
 				commF:InvokeServer("Candies", "Buy", categoryName, itemId)
 			end
 		end
@@ -1267,9 +927,7 @@ local function getGiftSchedule()
 	local istSec = now % 86400
 	local diff = (istSec - GIFT_EVENT_BASE_SEC) % GIFT_EVENT_INTERVAL
 	local toNext = (GIFT_EVENT_INTERVAL - diff) % GIFT_EVENT_INTERVAL
-	if diff == 0 then
-		toNext = 0
-	end
+	if diff == 0 then toNext = 0 end
 	return toNext, diff
 end
 
@@ -1278,55 +936,128 @@ local function getResetIn()
 	return toNext
 end
 
+-- ============================================================================
+-- Auto Store Fruit
+-- ============================================================================
+local function autoStoreFruit()
+	local stored = 0
+	local ok, err = pcall(function()
+		for _, v in ipairs(localPlayer.Backpack:GetChildren()) do
+			if v:FindFirstChild("EatRemote", true) then
+				commF:InvokeServer("StoreFruit", v:GetAttribute("OriginalName") or v.Name, v)
+				stored += 1
+				task.wait(0.15)
+			end
+		end
+		if localPlayer.Character then
+			for _, v in ipairs(localPlayer.Character:GetChildren()) do
+				if v:IsA("Tool") and v:FindFirstChild("EatRemote", true) then
+					commF:InvokeServer("StoreFruit", v:GetAttribute("OriginalName") or v.Name, v)
+					stored += 1
+					task.wait(0.15)
+				end
+			end
+		end
+	end)
+	return ok, stored, err
+end
+
+-- ============================================================================
+-- Festive Gacha NPC discovery + festive spin remotes
+-- ============================================================================
+local function findGachaNPC()
+	local containers = {}
+	local rsNpcs = ReplicatedStorage:FindFirstChild("NPCs")
+	if rsNpcs then table.insert(containers, rsNpcs) end
+	local wsNpcs = workspace:FindFirstChild("NPCs")
+	if wsNpcs then table.insert(containers, wsNpcs) end
+	local wsXmas = workspace:FindFirstChild("Christmas")
+	if wsXmas then table.insert(containers, wsXmas) end
+	table.insert(containers, workspace)
+
+	for _, container in ipairs(containers) do
+		for _, name in ipairs(FESTIVE_GACHA_NPC_NAMES) do
+			local ok, found = pcall(function() return container:FindFirstChild(name, true) end)
+			if ok and found then
+				if found:FindFirstChild("HumanoidRootPart") then return found end
+				if found:IsA("BasePart") then return found end
+			end
+		end
+		local ok, desc = pcall(function() return container:GetDescendants() end)
+		if ok and desc then
+			for _, obj in ipairs(desc) do
+				if obj:IsA("Model") then
+					local lower = string.lower(obj.Name)
+					if string.find(lower, "gacha") and obj:FindFirstChild("HumanoidRootPart") then
+						return obj
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function tryFestiveSpins()
+	local candidates = {}
+	local gachaRemote = net:FindFirstChild("RF/GachaNetwork")
+	if gachaRemote then
+		for _, box in ipairs(FESTIVE_GACHA_BOX_CANDIDATES) do
+			table.insert(candidates, {
+				name = "GachaNetwork/Purchase-" .. box,
+				fn = function() gachaRemote:InvokeServer({ Context = "Purchase", BoxName = box }) end,
+			})
+		end
+		table.insert(candidates, {
+			name = "GachaNetwork/Festive-FestiveGacha",
+			fn = function() gachaRemote:InvokeServer({ Context = "Festive", BoxName = "FestiveGacha" }) end,
+		})
+	end
+	if christmasEvent then
+		table.insert(candidates, { name = "ChristmasEvent/FestiveGacha", fn = function() christmasEvent:InvokeServer("FestiveGacha") end })
+		table.insert(candidates, { name = "ChristmasEvent/Gacha", fn = function() christmasEvent:InvokeServer("Gacha") end })
+		table.insert(candidates, { name = "ChristmasEvent/Spin", fn = function() christmasEvent:InvokeServer("Spin") end })
+		table.insert(candidates, { name = "ChristmasEvent/FestiveSpin", fn = function() christmasEvent:InvokeServer("FestiveSpin") end })
+	end
+	local christmasGacha = remotes:FindFirstChild("ChristmasGacha")
+	if christmasGacha then
+		table.insert(candidates, { name = "ChristmasGacha/Spin", fn = function() christmasGacha:InvokeServer("Spin") end })
+		table.insert(candidates, { name = "ChristmasGacha/FestiveSpin", fn = function() christmasGacha:InvokeServer("FestiveSpin") end })
+	end
+	return candidates
+end
+
+-- ============================================================================
+-- Gift Wave (unchanged)
+-- ============================================================================
 local function GetDroppedGift()
 	local best, bestDist = nil, math.huge
 	local function consider(part)
-		if not part or not part:IsA("BasePart") then
-			return
-		end
-		if part:IsDescendantOf(localPlayer.Character) then
-			return
-		end
+		if not part or not part:IsA("BasePart") then return end
+		if part:IsDescendantOf(localPlayer.Character) then return end
 		local boxes = workspace:FindFirstChild("ChristmasGiftBoxes")
-		if boxes and part:IsDescendantOf(boxes) then
-			return
-		end
+		if boxes and part:IsDescendantOf(boxes) then return end
 		local dCircle = (part.Position - ISLAND_MIDDLE_POS).Magnitude
-		if dCircle > 200 then
-			return
-		end
+		if dCircle > 200 then return end
 		local dPlr = localPlayer:DistanceFromCharacter(part.Position)
 		if dPlr < bestDist and dPlr < 140 then
 			bestDist = dPlr
 			best = part
 		end
 	end
-
 	for _, d in ipairs(workspace:GetDescendants()) do
-		local okName, n = pcall(function()
-			return string.lower(d.Name)
-		end)
+		local okName, n = pcall(function() return string.lower(d.Name) end)
 		if okName and (string.find(n, "gift") or string.find(n, "present") or string.find(n, "drop")) then
-			if d:IsA("BasePart") then
-				consider(d)
-			elseif d:IsA("Model") then
-				consider(d.PrimaryPart or d:FindFirstChildWhichIsA("BasePart", true))
-			end
+			if d:IsA("BasePart") then consider(d)
+			elseif d:IsA("Model") then consider(d.PrimaryPart or d:FindFirstChildWhichIsA("BasePart", true)) end
 		end
 	end
-
 	for _, d in ipairs(workspace:GetDescendants()) do
 		if d:IsA("ProximityPrompt") or d:IsA("ClickDetector") then
 			local p = d.Parent
 			if p and p:IsA("BasePart") then
 				local txt = string.lower(p.Name .. " " .. tostring(d.ActionText or d.Name or ""))
-				if
-					string.find(txt, "gift")
-					or string.find(txt, "present")
-					or string.find(txt, "pick")
-					or string.find(txt, "collect")
-					or string.find(txt, "open")
-				then
+				if string.find(txt, "gift") or string.find(txt, "present") or string.find(txt, "pick") or string.find(txt, "collect") or string.find(txt, "open") then
 					consider(p)
 				end
 			end
@@ -1336,9 +1067,7 @@ local function GetDroppedGift()
 end
 
 local function PickDroppedGift(part)
-	if not part or not part.Parent then
-		return false, 0, 0, 0, 0
-	end
+	if not part or not part.Parent then return false, 0, 0, 0, 0 end
 	local before = {
 		candy = GetItem("Candy"),
 		stock = GetItem("Christmas Stocking"),
@@ -1347,9 +1076,7 @@ local function PickDroppedGift(part)
 	local tries = 0
 	for attempt = 1, 3 do
 		tries = attempt
-		if not part.Parent then
-			break
-		end
+		if not part.Parent then break end
 		local char = localPlayer.Character
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
 		if hrp then
@@ -1357,7 +1084,6 @@ local function PickDroppedGift(part)
 			hrp.AssemblyLinearVelocity = Vector3.zero
 		end
 		task.wait(0.15)
-
 		local function tryPrompts(root)
 			for _, d in ipairs(root:GetDescendants()) do
 				if d:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
@@ -1368,16 +1094,12 @@ local function PickDroppedGift(part)
 			end
 		end
 		tryPrompts(part)
-		if part:IsA("Model") then
-			tryPrompts(part)
-		end
-
+		if part:IsA("Model") then tryPrompts(part) end
 		if type(firetouchinterest) == "function" and hrp then
 			pcall(firetouchinterest, hrp, part, 0)
 			task.wait(0.1)
 			pcall(firetouchinterest, hrp, part, 1)
 		end
-
 		pcall(function()
 			local cam = workspace.CurrentCamera
 			local vp, onScreen = cam:WorldToViewportPoint(part.Position)
@@ -1389,7 +1111,6 @@ local function PickDroppedGift(part)
 				VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
 			end
 		end)
-
 		task.wait(0.45)
 		local after = {
 			candy = GetItem("Candy"),
@@ -1407,30 +1128,15 @@ local function PickDroppedGift(part)
 end
 
 local function RunGiftWave()
-	if localPlayer.Character.Humanoid.Health <= 0 then
-		StopTween()
-		task.wait(1)
-		return
-	end
-
+	if localPlayer.Character.Humanoid.Health <= 0 then StopTween() task.wait(1) return end
 	local toNext, sinceLast = getGiftSchedule()
-
 	if giftWaveState == "idle" then
 		if toNext > 0 and toNext <= 120 then
 			giftWaveState = "travel"
 			giftWaveWaitStart = tick()
 			giftWaveCollectStart = 0
 			giftWaveCollectedCount = 0
-			postEmbed(
-				"🎁 Gift Wave Starting",
-				string.format(
-					"**Event in:** %ds\n**User:** %s\n**Place ID:** %d",
-					math.floor(toNext),
-					localPlayer.DisplayName,
-					game.PlaceId
-				),
-				0x00BFFF
-			)
+			postEmbed("🎁 Gift Wave Starting", string.format("**Event in:** %ds\n**User:** %s\n**Place ID:** %d", math.floor(toNext), localPlayer.DisplayName, game.PlaceId), 0x00BFFF)
 		elseif sinceLast <= 120 then
 			giftWaveState = "travel"
 			giftWaveWaitStart = tick()
@@ -1441,31 +1147,23 @@ local function RunGiftWave()
 			return
 		end
 	end
-
 	if giftWaveState == "travel" then
 		statusText = "Heading to North Pole"
 		if InHouse() then
 			StopTween()
 			for _, desc in workspace.Map.ChristmasChimneyRooms:GetDescendants() do
-				if desc:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
-					pcall(fireproximityprompt, desc)
-				end
+				if desc:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then pcall(fireproximityprompt, desc) end
 			end
 			task.wait(0.5)
 			return
 		end
-
 		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
-		if not hrp then
-			return
-		end
-
+		if not hrp then return end
 		local distToSanta = localPlayer:DistanceFromCharacter(SANTA_POS)
 		if distToSanta > 600 and sleighCooldownAt < tick() and type(getconnections) == "function" then
 			RideSleigh()
 			return
 		end
-
 		StopTween()
 		hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
 		hrp.AssemblyLinearVelocity = Vector3.zero
@@ -1478,7 +1176,6 @@ local function RunGiftWave()
 		end
 		return
 	end
-
 	if giftWaveState == "wait_reset" then
 		statusText = "Standing by for gift drop"
 		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -1489,21 +1186,12 @@ local function RunGiftWave()
 		if toNext == 0 or sinceLast <= 2 then
 			giftWaveState = "collect_wait"
 			giftWaveWaitStart = tick()
-			postEmbed(
-				"🎁 Gift Drop Started",
-				string.format(
-					"**User:** %s\n**Waiting 1 min for gifts to land.**\n**Place ID:** %d",
-					localPlayer.DisplayName,
-					game.PlaceId
-				),
-				0x00BFFF
-			)
+			postEmbed("🎁 Gift Drop Started", string.format("**User:** %s\n**Waiting 1 min for gifts to land.**\n**Place ID:** %d", localPlayer.DisplayName, game.PlaceId), 0x00BFFF)
 		elseif tick() - giftWaveWaitStart > 260 then
 			giftWaveState = "idle"
 		end
 		return
 	end
-
 	if giftWaveState == "collect_wait" then
 		statusText = "Waiting for gift to land"
 		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -1518,27 +1206,18 @@ local function RunGiftWave()
 		end
 		return
 	end
-
 	if giftWaveState == "collect" then
 		statusText = "Collecting event gift"
 		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
 		local part = GetDroppedGift()
 		if part then
 			local okPick, tries, dc, ds, do_ = PickDroppedGift(part)
-			if okPick then
-				giftWaveCollectedCount += 1
-			end
+			if okPick then giftWaveCollectedCount += 1 end
 			postEmbed(
 				"🎁 Gift Picked",
 				string.format(
 					"**Stored:** %s\n**Candy:** +%d\n**Stockings:** +%d\n**Ornaments:** +%d\n**Tries:** %d\n**User:** %s\n**Place ID:** %d",
-					okPick and "✅ Yes" or "❌ No",
-					dc,
-					ds,
-					do_,
-					tries,
-					localPlayer.DisplayName,
-					game.PlaceId
+					okPick and "✅ Yes" or "❌ No", dc, ds, do_, tries, localPlayer.DisplayName, game.PlaceId
 				),
 				0x00BFFF
 			)
@@ -1550,16 +1229,7 @@ local function RunGiftWave()
 			end
 			if tick() - giftWaveCollectStart > 90 or (giftWaveCollectedCount > 0 and tick() - giftWaveCollectStart > 25) then
 				giftWaveState = "idle"
-				postEmbed(
-					"🎁 Gift Wave Done",
-					string.format(
-						"**Gifts Picked:** %d\n**User:** %s\n**Place ID:** %d",
-						giftWaveCollectedCount,
-						localPlayer.DisplayName,
-						game.PlaceId
-					),
-					0x00BFFF
-				)
+				postEmbed("🎁 Gift Wave Done", string.format("**Gifts Picked:** %d\n**User:** %s\n**Place ID:** %d", giftWaveCollectedCount, localPlayer.DisplayName, game.PlaceId), 0x00BFFF)
 			end
 		end
 		return
@@ -1567,35 +1237,124 @@ local function RunGiftWave()
 end
 
 local function giftWaveShouldRun()
-	if giftWaveState ~= "idle" then
-		return true
-	end
+	if giftWaveState ~= "idle" then return true end
 	local toNext, sinceLast = getGiftSchedule()
 	return (toNext > 0 and toNext <= 120) or (sinceLast <= 120)
 end
 
-Run = function()
-	if localPlayer.Character.Humanoid.Health <= 0 then
-		StopTween()
-		task.wait(1)
+-- ============================================================================
+-- Festive Gacha state machine
+-- ============================================================================
+local function festiveGachaShouldRun()
+	if not getgenv().SanjiFestiveGacha then
+		if festiveGachaState ~= "idle" then
+			festiveGachaState = "idle"
+			StopTween()
+		end
+		return false
+	end
+	if festiveGachaState ~= "idle" then return true end
+	if tick() < festiveGachaNextAt then return false end
+	if GetItem("Candy") < FESTIVE_SPIN_COST then
+		festiveGachaNextAt = tick() + 60
+		return false
+	end
+	return true
+end
+
+local function RunFestiveGacha()
+	if localPlayer.Character.Humanoid.Health <= 0 then StopTween() task.wait(1) return end
+	if festiveGachaState == "idle" then
+		festiveGachaState = "tp_to_npc"
+		festiveGachaAttemptAt = tick()
 		return
 	end
+	if festiveGachaState == "tp_to_npc" then
+		statusText = "Heading to Festive Gacha"
+		local npc = findGachaNPC()
+		if not npc then
+			postEmbed("🎰 Festive Gacha", string.format("**Status:** ❌ NPC not found\n**User:** %s\n**Place ID:** %d", localPlayer.DisplayName, game.PlaceId), 0xFF3333)
+			festiveGachaNextAt = tick() + FESTIVE_GACHA_INTERVAL
+			festiveGachaState = "idle"
+			return
+		end
+		local hrp = npc:FindFirstChild("HumanoidRootPart") or (npc:IsA("BasePart") and npc) or npc.PrimaryPart
+		if not hrp then
+			postEmbed("🎰 Festive Gacha", string.format("**Status:** ❌ NPC has no HRP\n**NPC:** `%s`\n**User:** %s", npc:GetFullName(), localPlayer.DisplayName), 0xFF3333)
+			festiveGachaNextAt = tick() + FESTIVE_GACHA_INTERVAL
+			festiveGachaState = "idle"
+			return
+		end
+		if localPlayer:DistanceFromCharacter(hrp.Position) > 10 then
+			Tween(CFrame.new(hrp.Position + Vector3.new(0, 4, 0)))
+			return
+		end
+		StopTween()
+		festiveGachaState = "spin"
+		festiveGachaAttemptAt = tick()
+		return
+	end
+	if festiveGachaState == "spin" then
+		if tick() - festiveGachaAttemptAt < 2 then return end
+		local candyBefore = GetItem("Candy")
+		local candidates = tryFestiveSpins()
+		local worked = nil
+		for _, c in ipairs(candidates) do
+			local ok = pcall(c.fn)
+			if ok then
+				task.wait(1)
+				if GetItem("Candy") - candyBefore <= -FESTIVE_SPIN_COST then
+					worked = c.name
+					break
+				end
+			end
+			task.wait(0.3)
+		end
+		local candyAfter = GetItem("Candy")
+		local spent = candyBefore - candyAfter
+		local success = worked ~= nil
+		postEmbed(
+			success and "🎰 Festive Spin Success" or "🎰 Festive Spin Failed",
+			string.format(
+				"**Status:** %s\n**Method:** `%s`\n**Candy Spent:** %d\n**Candy Now:** %d\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
+				success and "✅ Spin done" or "❌ Spin failed (candy not deducted)",
+				worked or "none worked", spent, candyAfter, localPlayer.DisplayName, game.PlaceId, safeIdentifyExecutor()
+			),
+			success and 0x00C853 or 0xFF3333
+		)
+		autoStoreFruit()
+		festiveGachaState = "tp_back"
+		festiveGachaAttemptAt = tick()
+		return
+	end
+	if festiveGachaState == "tp_back" then
+		statusText = "Returning to North Pole"
+		local distToSanta = localPlayer:DistanceFromCharacter(SANTA_POS)
+		if distToSanta > 600 and sleighCooldownAt < tick() and type(getconnections) == "function" then
+			RideSleigh()
+			return
+		end
+		if distToSanta > 15 then
+			Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
+			return
+		end
+		StopTween()
+		festiveGachaState = "idle"
+		festiveGachaNextAt = tick() + FESTIVE_GACHA_INTERVAL
+		return
+	end
+end
 
+Run = function()
+	if localPlayer.Character.Humanoid.Health <= 0 then StopTween() task.wait(1) return end
 	if currentSea ~= "Sea3" then
 		statusText = if localPlayer.Data.Level.Value >= 1500 then "Travelling to Sea 3" else "Needs level 1500"
 		StopTween()
-		if localPlayer.Data.Level.Value >= 1500 then
-			commF:InvokeServer("TravelZou")
-		end
+		if localPlayer.Data.Level.Value >= 1500 then commF:InvokeServer("TravelZou") end
 		task.wait(15)
 		return
 	end
-
-	if InHouse() then
-		RunHouse()
-		return
-	end
-
+	if InHouse() then RunHouse() return end
 	if localPlayer.Character.HumanoidRootPart.Position.Y < -1000 then
 		statusText = "Leaving the submerged island"
 		Tween(CFrame.new(SUBMARINE_POS))
@@ -1606,23 +1365,13 @@ Run = function()
 		end
 		return
 	end
-
-	if Unsafe() then
-		Flee()
-		return
-	end
-
-	if GetFoe() then
-		HitFoe(GetFoe())
-		return
-	end
-
+	if Unsafe() then Flee() return end
+	if GetFoe() then HitFoe(GetFoe()) return end
 	if InArena() then
 		statusText = "Waiting for Krampus"
 		Tween(CFrame.new(InArena() + Vector3.new(0, 60, 0)))
 		return
 	end
-
 	if getgenv().SanjiDeliveries then
 		if GetGifts() > 0 then
 			if not GetChimney() and localPlayer:DistanceFromCharacter(SANTA_POS) <= 300 then
@@ -1631,12 +1380,7 @@ Run = function()
 					Tween(CFrame.new(KRAMPUS_PORTAL_POS))
 					return
 				end
-				if
-					tradeCooldownAt < tick()
-					and GetItem("Christmas Stocking") >= 10
-					and GetItem("Christmas Ornament") >= 30
-					and not workspace:GetAttribute("ChristmasKrampusFight")
-				then
+				if tradeCooldownAt < tick() and GetItem("Christmas Stocking") >= 10 and GetItem("Christmas Ornament") >= 30 and not workspace:GetAttribute("ChristmasKrampusFight") then
 					Trade(ELF_POS, "ChristmasTreeElf", "Summon")
 					return
 				end
@@ -1645,8 +1389,7 @@ Run = function()
 					return
 				end
 				local giftBox = GetGiftBox()
-				if giftBox then
-					BreakBox(giftBox)
+				if giftBox then BreakBox(giftBox)
 				else
 					statusText = "Waiting for gifts"
 					Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
@@ -1656,38 +1399,31 @@ Run = function()
 			EnterChimney()
 			return
 		end
-
 		if workspace:GetAttribute("ChristmasKrampusFight") == "Open" then
 			statusText = "Entering the portal"
 			Tween(CFrame.new(KRAMPUS_PORTAL_POS))
 			return
 		end
-
-		if
-			tradeCooldownAt < tick()
-			and GetItem("Christmas Stocking") >= 10
-			and GetItem("Christmas Ornament") >= 30
-			and not workspace:GetAttribute("ChristmasKrampusFight")
-		then
+		if tradeCooldownAt < tick() and GetItem("Christmas Stocking") >= 10 and GetItem("Christmas Ornament") >= 30 and not workspace:GetAttribute("ChristmasKrampusFight") then
 			Trade(ELF_POS, "ChristmasTreeElf", "Summon")
 			return
 		end
-
 		if tradeCooldownAt < tick() and santaStatus.Round and GetItem("Christmas Stocking") >= 20 then
 			Trade(SANTA_POS, "ChristmasSanta", "Restock")
 			return
 		end
 	end
-
 	local giftBox = GetGiftBox()
-	if giftBox then
-		BreakBox(giftBox)
+	if giftBox then BreakBox(giftBox)
 	else
 		statusText = "Waiting"
 		Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
 	end
 end
 
+-- ============================================================================
+-- UI
+-- ============================================================================
 local ICONS = {
 	Play = "rbxassetid://10734923549",
 	Fold = "rbxassetid://115040327795545",
@@ -1712,22 +1448,18 @@ local statusWidthVel = Vector2.zero
 
 pcall(makefolder, "SanjiZ")
 
--- ============================================================================
--- Asset loading (logo, border, video) with separate webhook logs
--- ============================================================================
-
+-- Logo
 local N_LOGO_URL = "https://ih1.redbubble.net/image.5157628795.8907/st,small,507x507-pad,600x600,f8f8f8.u6.jpg"
 local N_LOGO_ASSET = "rbxassetid://93076575693709"
 do
-	local ok, detail = downloadToFile(N_LOGO_URL, "SanjiZ/nlogo.jpg")
+	local ok = downloadToFile(N_LOGO_URL, "SanjiZ/nlogo.jpg")
 	if ok and type(getcustomasset) == "function" then
 		local okC, a = pcall(getcustomasset, "SanjiZ/nlogo.jpg")
-		if okC and a then
-			N_LOGO_ASSET = a
-		end
+		if okC and a then N_LOGO_ASSET = a end
 	end
 end
 
+-- Border
 local BORDER_ASSET = "rbxassetid://93076575693709"
 do
 	local ok, detail = downloadToFile(BORDER_IMAGE_URL, "SanjiZ/blueborder.jpg")
@@ -1744,61 +1476,38 @@ do
 	end
 end
 
--- Video: download the MP4 and register via getcustomasset so VideoFrame.Video
--- receives a valid content ID (VideoFrame requires rbxassetid://-style content,
--- not a raw HTTP URL). We do not report success here — only when IsLoaded fires.
+-- Video: skip external URLs (Roblox VideoFrame only accepts uploaded rbxassetid)
 local VIDEO_ASSET = nil
 do
 	local lower = string.lower(BG_VIDEO_URL)
-	if string.find(lower, "%.m3u8") then
+	if string.find(lower, "^rbxassetid://") then
+		VIDEO_ASSET = BG_VIDEO_URL
+		reportVideoAsset(true, "Using Roblox rbxassetid:// video asset", "N/A")
+	else
 		reportVideoAsset(
 			false,
-			"URL is an HLS .m3u8 playlist",
-			"Roblox VideoFrame does not support .m3u8/HLS streams. Provide a direct .mp4 link."
+			"External URL (not rbxassetid://)",
+			"Roblox VideoFrame requires an rbxassetid:// video uploaded via Creator Dashboard and approved by moderation. External MP4s, Pinterest links and getcustomasset content IDs are rejected by VideoFrame on all executors (including Arceus X). Using animated fire background. To enable video: upload the MP4 to Roblox, then set BG_VIDEO_URL to 'rbxassetid://<id>'."
 		)
-	else
-		local okDl, detailDl = downloadToFile(BG_VIDEO_URL, "SanjiZ/bgvideo.mp4")
-		if okDl then
-			if type(getcustomasset) == "function" then
-				local okC, asset = pcall(getcustomasset, "SanjiZ/bgvideo.mp4")
-				if okC and asset then
-					VIDEO_ASSET = asset
-				else
-					reportVideoAsset(false, "getcustomasset failed on bgvideo.mp4", tostring(asset))
-				end
-			else
-				reportVideoAsset(false, "getcustomasset not available", "Executor does not expose getcustomasset; cannot register video asset.")
-			end
-		else
-			reportVideoAsset(false, "Download failed: " .. tostring(detailDl), "HTTP request or writefile failed for BG_VIDEO_URL")
-		end
 	end
 end
 
 pcall(function()
 	local decoded = HttpService2:JSONDecode(readfile(saveFile))
-	if decoded.Fold and decoded.Start and decoded.At then
-		saveData = decoded
-	end
+	if decoded.Fold and decoded.Start and decoded.At then saveData = decoded end
 end)
-
 if os.time() - (saveData.At or 0) > 900 then
 	saveData.Start = os.time()
 	saveData.Candy = nil
 	saveData.Got = nil
 end
-
-if getgenv().KaitunGui then
-	getgenv().KaitunGui:Destroy()
-end
+if getgenv().KaitunGui then getgenv().KaitunGui:Destroy() end
 
 local fold = saveData.Fold
 
 local function makeInstance(className, props)
 	local inst = Instance.new(className)
-	for k, val in props do
-		inst[k] = val
-	end
+	for k, val in props do inst[k] = val end
 	return inst
 end
 
@@ -1851,6 +1560,7 @@ local mainPill = makeInstance("TextButton", {
 makeInstance("UICorner", { Parent = mainPill, CornerRadius = UDim.new(0, 20) })
 makeInstance("UIStroke", { Parent = mainPill, Color = WHITE_COLOR, Transparency = 0.91 })
 
+-- Enhanced animated fire layer (double-layer, counter-rotating gradients)
 local fireLayer = makeInstance("Frame", {
 	Parent = mainPill,
 	BackgroundColor3 = WHITE_COLOR,
@@ -1871,11 +1581,32 @@ local fireLayerGrad = makeInstance("UIGradient", {
 		ColorSequenceKeypoint.new(1, Color3.fromRGB(180, 40, 0)),
 	}),
 })
+local fireLayer2 = makeInstance("Frame", {
+	Parent = mainPill,
+	BackgroundColor3 = WHITE_COLOR,
+	BackgroundTransparency = 0.68,
+	BorderSizePixel = 0,
+	Position = UDim2.fromOffset(7, 7),
+	Size = UDim2.new(1, -14, 1, -14),
+	ZIndex = 1,
+})
+makeInstance("UICorner", { Parent = fireLayer2, CornerRadius = UDim.new(0, 15) })
+local fireLayer2Grad = makeInstance("UIGradient", {
+	Parent = fireLayer2,
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 160, 30)),
+		ColorSequenceKeypoint.new(0.33, Color3.fromRGB(255, 80, 10)),
+		ColorSequenceKeypoint.new(0.66, Color3.fromRGB(255, 210, 80)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 90, 15)),
+	}),
+})
 local fireT = 0
 RunService.Heartbeat:Connect(function(dt)
 	fireT += dt
 	fireLayerGrad.Rotation = (fireT * 35) % 360
 	fireLayer.BackgroundTransparency = 0.5 + math.sin(fireT * 2.4) * 0.12
+	fireLayer2Grad.Rotation = -(fireT * 55) % 360
+	fireLayer2.BackgroundTransparency = 0.62 + math.sin(fireT * 3.1 + 1) * 0.1
 end)
 
 local borderImage = makeInstance("ImageLabel", {
@@ -1903,312 +1634,132 @@ local contentGroup = makeInstance("CanvasGroup", {
 	BackgroundTransparency = 1,
 	AnchorPoint = Vector2.new(0.5, 0),
 	Position = UDim2.new(0.5, 0, 0, 0),
-	Size = UDim2.new(0, 360, 0, 256),
+	Size = UDim2.new(0, 360, 0, 286),
 	ZIndex = 3,
 })
 
-local brandLabel = makeLabel({
-	Parent = mainPill,
-	Text = "Sanji 🔥",
-	Font = Enum.Font.BuilderSansBold,
-	Position = UDim2.new(0, 40, 0, 12),
-	Size = UDim2.new(0, 60, 0, 16),
-	ZIndex = 3,
-})
+local brandLabel = makeLabel({ Parent = mainPill, Text = "Sanji 🔥", Font = Enum.Font.BuilderSansBold, Position = UDim2.new(0, 40, 0, 12), Size = UDim2.new(0, 60, 0, 16), ZIndex = 3 })
+local seasonLabel = makeLabel({ Parent = mainPill, Text = "Christmas", Position = UDim2.new(0, 102, 0, 12), Size = UDim2.new(0, 70, 0, 16), ZIndex = 3 })
+local elapsedLabel = makeLabel({ Parent = mainPill, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(1, -174, 0, 12), Size = UDim2.new(0, 100, 0, 16), ZIndex = 3 })
 
-local seasonLabel = makeLabel({
-	Parent = mainPill,
-	Text = "Christmas",
-	Position = UDim2.new(0, 102, 0, 12),
-	Size = UDim2.new(0, 70, 0, 16),
-	ZIndex = 3,
-})
-
-local elapsedLabel = makeLabel({
-	Parent = mainPill,
-	TextSize = 13,
-	TextXAlignment = Enum.TextXAlignment.Right,
-	Position = UDim2.new(1, -174, 0, 12),
-	Size = UDim2.new(0, 100, 0, 16),
-	ZIndex = 3,
-})
-
-local statusClip = makeInstance("Frame", {
-	Parent = mainPill,
-	BackgroundTransparency = 1,
-	ClipsDescendants = true,
-	ZIndex = 3,
-})
+local statusClip = makeInstance("Frame", { Parent = mainPill, BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 3 })
 local statusClipScale = makeInstance("UIScale", { Parent = statusClip })
+local statusLabel = makeLabel({ Parent = statusClip, Text = "Starting", TextSize = 24, Font = Enum.Font.BuilderSansExtraBold, Size = UDim2.new(0, 600, 0, 24), ZIndex = 3 })
 
-local statusLabel = makeLabel({
-	Parent = statusClip,
-	Text = "Starting",
-	TextSize = 24,
-	Font = Enum.Font.BuilderSansExtraBold,
-	Size = UDim2.new(0, 600, 0, 24),
-	ZIndex = 3,
-})
-
-local progressLabel = makeLabel({
-	Parent = mainPill,
-	Text = "",
-	TextSize = 24,
-	Font = Enum.Font.BuilderSansExtraBold,
-	Size = UDim2.new(0, 120, 0, 24),
-	ZIndex = 3,
-})
+local progressLabel = makeLabel({ Parent = mainPill, Text = "", TextSize = 24, Font = Enum.Font.BuilderSansExtraBold, Size = UDim2.new(0, 120, 0, 24), ZIndex = 3 })
 local progressScale = makeInstance("UIScale", { Parent = progressLabel })
 
-local candyRow = makeInstance("Frame", {
-	Parent = mainPill,
-	BackgroundTransparency = 1,
-	Size = UDim2.new(0, 200, 0, 40),
-	ZIndex = 3,
-})
+local candyRow = makeInstance("Frame", { Parent = mainPill, BackgroundTransparency = 1, Size = UDim2.new(0, 200, 0, 40), ZIndex = 3 })
 local candyRowScale = makeInstance("UIScale", { Parent = candyRow })
+makeInstance("ImageLabel", { Parent = candyRow, BackgroundTransparency = 1, Image = "rbxassetid://79070068362905", ImageRectOffset = Vector2.new(1, 761), ImageRectSize = Vector2.new(150, 150), Size = UDim2.new(0, 40, 0, 40) })
+local candyValueLabel = makeLabel({ Parent = candyRow, Text = "0", TextSize = 29, Font = Enum.Font.BuilderSansExtraBold, Position = UDim2.new(0, 48, 0, 0), Size = UDim2.new(0, 150, 0, 40) })
 
-makeInstance("ImageLabel", {
-	Parent = candyRow,
-	BackgroundTransparency = 1,
-	Image = "rbxassetid://79070068362905",
-	ImageRectOffset = Vector2.new(1, 761),
-	ImageRectSize = Vector2.new(150, 150),
-	Size = UDim2.new(0, 40, 0, 40),
-})
+local locationLabel = makeLabel({ Parent = contentGroup, Text = "", TextTransparency = 0.35, Position = UDim2.new(0, 16, 0, 59), Size = UDim2.new(0, 200, 0, 16) })
+local resetTimerLabel = makeLabel({ Parent = contentGroup, Text = "", TextTransparency = 0.35, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(0, 204, 0, 59), Size = UDim2.new(0, 140, 0, 16) })
+local gainedCandyLabel = makeLabel({ Parent = contentGroup, Text = "", TextTransparency = 0.35, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(0, 204, 0, 94), Size = UDim2.new(0, 140, 0, 16) })
 
-local candyValueLabel = makeLabel({
-	Parent = candyRow,
-	Text = "0",
-	TextSize = 29,
-	Font = Enum.Font.BuilderSansExtraBold,
-	Position = UDim2.new(0, 48, 0, 0),
-	Size = UDim2.new(0, 150, 0, 40),
-})
+makeLabel({ Parent = contentGroup, Text = "Krampus", TextSize = 17, Font = Enum.Font.BuilderSansBold, Position = UDim2.new(0, 16, 0, 136), Size = UDim2.new(0, 100, 0, 18) })
+local krampusNeedLabel = makeLabel({ Parent = contentGroup, Text = "", TextTransparency = 0.35, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(0, 144, 0, 137), Size = UDim2.new(0, 200, 0, 16) })
 
-local locationLabel = makeLabel({
-	Parent = contentGroup,
-	Text = "",
-	TextTransparency = 0.35,
-	Position = UDim2.new(0, 16, 0, 59),
-	Size = UDim2.new(0, 200, 0, 16),
-})
-
-local resetTimerLabel = makeLabel({
-	Parent = contentGroup,
-	Text = "",
-	TextTransparency = 0.35,
-	TextXAlignment = Enum.TextXAlignment.Right,
-	Position = UDim2.new(0, 204, 0, 59),
-	Size = UDim2.new(0, 140, 0, 16),
-})
-
-local gainedCandyLabel = makeLabel({
-	Parent = contentGroup,
-	Text = "",
-	TextTransparency = 0.35,
-	TextXAlignment = Enum.TextXAlignment.Right,
-	Position = UDim2.new(0, 204, 0, 94),
-	Size = UDim2.new(0, 140, 0, 16),
-})
-
-makeLabel({
-	Parent = contentGroup,
-	Text = "Krampus",
-	TextSize = 17,
-	Font = Enum.Font.BuilderSansBold,
-	Position = UDim2.new(0, 16, 0, 136),
-	Size = UDim2.new(0, 100, 0, 18),
-})
-
-local krampusNeedLabel = makeLabel({
-	Parent = contentGroup,
-	Text = "",
-	TextTransparency = 0.35,
-	TextXAlignment = Enum.TextXAlignment.Right,
-	Position = UDim2.new(0, 144, 0, 137),
-	Size = UDim2.new(0, 200, 0, 16),
-})
-
-for idx, reqInfo in
-	{
-		{ "Stockings", "Christmas Stocking", 10, 761 },
-		{ "Ornaments", "Christmas Ornament", 30, 457 },
-	}
-do
+for idx, reqInfo in { { "Stockings", "Christmas Stocking", 10, 761 }, { "Ornaments", "Christmas Ornament", 30, 457 } } do
 	local rowY = 129 + idx * 28
 	makeInstance("ImageLabel", {
-		Parent = contentGroup,
-		BackgroundTransparency = 1,
+		Parent = contentGroup, BackgroundTransparency = 1,
 		Image = "rbxassetid://137689804159737",
 		ImageRectOffset = Vector2.new(1, reqInfo[4]),
 		ImageRectSize = Vector2.new(150, 150),
-		Position = UDim2.fromOffset(16, rowY + 1),
-		Size = UDim2.new(0, 26, 0, 26),
+		Position = UDim2.fromOffset(16, rowY + 1), Size = UDim2.new(0, 26, 0, 26),
 	})
-	makeLabel({
-		Parent = contentGroup,
-		Text = reqInfo[1],
-		TextSize = 15,
-		Position = UDim2.fromOffset(51, rowY),
-		Size = UDim2.new(0, 120, 0, 28),
-	})
-	local partLabel = makeLabel({
-		Parent = contentGroup,
-		TextSize = 15,
-		Font = Enum.Font.BuilderSansBold,
-		TextXAlignment = Enum.TextXAlignment.Right,
-		Position = UDim2.fromOffset(220, rowY),
-		Size = UDim2.new(0, 100, 0, 28),
-	})
-	local iconImg = makeInstance("ImageLabel", {
-		Parent = contentGroup,
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(328, rowY + 6),
-		Size = UDim2.new(0, 16, 0, 16),
-	})
-	krampusReqRows[idx] = {
-		Item = reqInfo[2],
-		Need = reqInfo[3],
-		Part = partLabel,
-		Icon = iconImg,
-	}
+	makeLabel({ Parent = contentGroup, Text = reqInfo[1], TextSize = 15, Position = UDim2.fromOffset(51, rowY), Size = UDim2.new(0, 120, 0, 28) })
+	local partLabel = makeLabel({ Parent = contentGroup, TextSize = 15, Font = Enum.Font.BuilderSansBold, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.fromOffset(220, rowY), Size = UDim2.new(0, 100, 0, 28) })
+	local iconImg = makeInstance("ImageLabel", { Parent = contentGroup, BackgroundTransparency = 1, Position = UDim2.fromOffset(328, rowY + 6), Size = UDim2.new(0, 16, 0, 16) })
+	krampusReqRows[idx] = { Item = reqInfo[2], Need = reqInfo[3], Part = partLabel, Icon = iconImg }
 end
 
-local deliveriesLabel = makeLabel({
-	Parent = contentGroup,
-	Text = "Auto Christmas Deliveries",
-	TextSize = 14,
-	Position = UDim2.fromOffset(16, 224),
-	Size = UDim2.new(0, 250, 0, 20),
-})
-
-local deliveriesToggle = makeInstance("TextButton", {
-	Parent = contentGroup,
-	Text = "",
-	AutoButtonColor = false,
-	BackgroundColor3 = getgenv().SanjiDeliveries and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(60, 60, 65),
-	Position = UDim2.new(0, 300, 0, 222),
-	Size = UDim2.fromOffset(44, 24),
-	BorderSizePixel = 0,
-})
-makeInstance("UICorner", { Parent = deliveriesToggle, CornerRadius = UDim.new(1, 0) })
-
-local deliveriesKnob = makeInstance("Frame", {
-	Parent = deliveriesToggle,
-	BackgroundColor3 = WHITE_COLOR,
-	AnchorPoint = Vector2.new(0, 0.5),
-	Position = UDim2.new(0, getgenv().SanjiDeliveries and 22 or 2, 0.5, 0),
-	Size = UDim2.fromOffset(20, 20),
-	BorderSizePixel = 0,
-})
-makeInstance("UICorner", { Parent = deliveriesKnob, CornerRadius = UDim.new(1, 0) })
-
+-- Toggle row helper (smooth slide + colour tween)
 local TOGGLE_TWEEN = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local function makeToggleRow(yPos, labelText, getter, setter)
+	makeLabel({ Parent = contentGroup, Text = labelText, TextSize = 14, Position = UDim2.fromOffset(16, yPos), Size = UDim2.new(0, 250, 0, 20) })
+	local isOn = getter()
+	local toggle = makeInstance("TextButton", {
+		Parent = contentGroup, Text = "", AutoButtonColor = false,
+		BackgroundColor3 = isOn and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(60, 60, 65),
+		Position = UDim2.new(0, 300, 0, yPos - 2),
+		Size = UDim2.fromOffset(44, 24), BorderSizePixel = 0,
+	})
+	makeInstance("UICorner", { Parent = toggle, CornerRadius = UDim.new(1, 0) })
+	local knob = makeInstance("Frame", {
+		Parent = toggle, BackgroundColor3 = WHITE_COLOR,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, isOn and 22 or 2, 0.5, 0),
+		Size = UDim2.fromOffset(20, 20), BorderSizePixel = 0,
+	})
+	makeInstance("UICorner", { Parent = knob, CornerRadius = UDim.new(1, 0) })
+	toggle.Activated:Connect(function()
+		local on = not getter()
+		setter(on)
+		TweenService:Create(toggle, TOGGLE_TWEEN, {
+			BackgroundColor3 = on and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(60, 60, 65),
+		}):Play()
+		TweenService:Create(knob, TOGGLE_TWEEN, {
+			Position = on and UDim2.new(0, 22, 0.5, 0) or UDim2.new(0, 2, 0.5, 0),
+		}):Play()
+	end)
+end
 
-deliveriesToggle.Activated:Connect(function()
-	local on = not getgenv().SanjiDeliveries
-	getgenv().SanjiDeliveries = on
-	TweenService:Create(deliveriesToggle, TOGGLE_TWEEN, {
-		BackgroundColor3 = on and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(60, 60, 65),
-	}):Play()
-	TweenService:Create(deliveriesKnob, TOGGLE_TWEEN, {
-		Position = on and UDim2.new(0, 22, 0.5, 0) or UDim2.new(0, 2, 0.5, 0),
-	}):Play()
-end)
+makeToggleRow(222, "Auto Christmas Deliveries", function() return getgenv().SanjiDeliveries end, function(v) getgenv().SanjiDeliveries = v end)
+makeToggleRow(252, "Auto Festive Gacha", function() return getgenv().SanjiFestiveGacha end, function(v) getgenv().SanjiFestiveGacha = v end)
 
 local function createIconButton(xOffset, iconAsset, onActivated)
 	local btn = makeInstance("TextButton", {
-		Parent = mainPill,
-		Text = "",
-		AutoButtonColor = false,
-		BackgroundColor3 = WHITE_COLOR,
-		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(1, xOffset, 0, 20),
-		Size = UDim2.new(0, 28, 0, 28),
-		ZIndex = 4,
+		Parent = mainPill, Text = "", AutoButtonColor = false,
+		BackgroundColor3 = WHITE_COLOR, BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, xOffset, 0, 20),
+		Size = UDim2.new(0, 28, 0, 28), ZIndex = 4,
 	})
 	local img = makeInstance("ImageLabel", {
-		Parent = btn,
-		BackgroundTransparency = 1,
-		Image = iconAsset,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Parent = btn, BackgroundTransparency = 1, Image = iconAsset,
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
 		Size = UDim2.new(0, 15, 0, 15),
 	})
 	local btnScale = makeInstance("UIScale", { Parent = btn })
 	makeInstance("UICorner", { Parent = btn, CornerRadius = UDim.new(1, 0) })
-
-	btn.MouseEnter:Connect(function()
-		btn.BackgroundTransparency = 0.9
-	end)
-	btn.MouseLeave:Connect(function()
-		btn.BackgroundTransparency = 1
-		btnScale.Scale = 1
-	end)
-	btn.MouseButton1Down:Connect(function()
-		btnScale.Scale = 0.88
-	end)
-	btn.MouseButton1Up:Connect(function()
-		btnScale.Scale = 1
-	end)
+	btn.MouseEnter:Connect(function() btn.BackgroundTransparency = 0.9 end)
+	btn.MouseLeave:Connect(function() btn.BackgroundTransparency = 1 btnScale.Scale = 1 end)
+	btn.MouseButton1Down:Connect(function() btnScale.Scale = 0.88 end)
+	btn.MouseButton1Up:Connect(function() btnScale.Scale = 1 end)
 	btn.Activated:Connect(onActivated)
 	return img
 end
 
-local playIcon = createIconButton(-48, ICONS.Play, function()
-	getgenv().Kaitun = not getgenv().Kaitun
-	ShowStatus()
-end)
-
-local pauseBars = makeInstance("Frame", {
-	Parent = playIcon.Parent,
-	BackgroundTransparency = 1,
-	Size = UDim2.new(1, 0, 1, 0),
-})
+local playIcon = createIconButton(-48, ICONS.Play, function() getgenv().Kaitun = not getgenv().Kaitun ShowStatus() end)
+local pauseBars = makeInstance("Frame", { Parent = playIcon.Parent, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0) })
 for _, barX in { 11, 15 } do
 	makeInstance("UICorner", {
 		Parent = makeInstance("Frame", {
-			Parent = pauseBars,
-			BackgroundColor3 = WHITE_COLOR,
-			Position = UDim2.fromOffset(barX, 9),
-			Size = UDim2.new(0, 2, 0, 10),
+			Parent = pauseBars, BackgroundColor3 = WHITE_COLOR,
+			Position = UDim2.fromOffset(barX, 9), Size = UDim2.new(0, 2, 0, 10),
 		}),
 	})
 end
+local foldIcon = createIconButton(-20, ICONS.Fold, function() SetFold(1 - saveData.Fold) end)
+mainPill.Activated:Connect(function() SetFold(0) end)
 
-local foldIcon = createIconButton(-20, ICONS.Fold, function()
-	SetFold(1 - saveData.Fold)
-end)
-
-mainPill.Activated:Connect(function()
-	SetFold(0)
-end)
-
-Mix = function(a, b, alpha)
-	return a + (b - a) * math.min(alpha or fold, 1)
-end
+Mix = function(a, b, alpha) return a + (b - a) * math.min(alpha or fold, 1) end
 
 Draw = function()
 	local titleScale = math.min(1, (314 - curStatusWidth.Y) / curStatusWidth.X)
 	local rightBase = 50 + curStatusWidth.X * 0.65
 	local progressPad = if curStatusWidth.Y > 1 then 10 + curStatusWidth.Y * 0.65 else 2
 	local rightOffset = rightBase + progressPad
-	local pillWidth = math.round(Mix(360, rightOffset + (48 + GetWidth(candyValueLabel.Text) * 1.21) * 0.5 + 40) / 2)
-		* 2
-
-	local pillHeight = math.round(Mix(256, 40))
+	local pillWidth = math.round(Mix(360, rightOffset + (48 + GetWidth(candyValueLabel.Text) * 1.21) * 0.5 + 40) / 2) * 2
+	local pillHeight = math.round(Mix(286, 40))
 	mainPill.Size = UDim2.fromOffset(pillWidth, pillHeight)
-
 	borderImage.Visible = fold < 0.5
 	if borderImage.Visible then
-		local bw = pillWidth + 90
-		local bh = pillHeight + 90
-		borderImage.Size = UDim2.fromOffset(bw, bh)
+		borderImage.Size = UDim2.fromOffset(pillWidth + 90, pillHeight + 90)
 		borderImage.Position = UDim2.new(0.5, 0, 0, 14 + pillHeight / 2)
 	end
-
 	statusClip.Size = UDim2.fromOffset(curStatusWidth.X + 2, 24)
 	statusClip.Position = UDim2.fromOffset(Mix(16, 40, fold * 2), Mix(35 + 14 * (1 - titleScale), 12))
 	statusClipScale.Scale = Mix(titleScale, 0.65)
@@ -2216,13 +1767,11 @@ Draw = function()
 	progressScale.Scale = Mix(1, 0.65)
 	candyRow.Position = UDim2.fromOffset(Mix(16, rightOffset), Mix(82, 10))
 	candyRowScale.Scale = Mix(1, 0.5)
-
 	brandLabel.TextTransparency = Mix(0, 1, fold * 2.5)
 	seasonLabel.TextTransparency = Mix(0.45, 1, fold * 2.5)
 	elapsedLabel.TextTransparency = seasonLabel.TextTransparency
 	contentGroup.GroupTransparency = brandLabel.TextTransparency
 	playIcon.Parent.Visible = fold < 0.5
-
 	for i, snowBar in snowBars do
 		local offsetX = if i == 1 then 16 - pillWidth / 2 else pillWidth / 2 - 148
 		snowBar.Position = UDim2.new(0.5, offsetX, 0, 15)
@@ -2230,30 +1779,22 @@ Draw = function()
 end
 
 Move = function()
-	renderConn = renderConn
-		or RunService.RenderStepped:Connect(function(deltaTime)
-			local dt = math.min(deltaTime, 0.05)
-			for _ = 1, 4 do
-				foldVel += ((saveData.Fold - fold) * 196 - foldVel * 23) * dt / 4
-				fold += foldVel * dt / 4
-			end
-
-			curStatusWidth, statusWidthVel =
-				TweenService:SmoothDamp(curStatusWidth, targetStatusWidth, statusWidthVel, 0.13, math.huge, dt)
-
-			if
-				math.abs(saveData.Fold - fold) + math.abs(foldVel) < 0.001
-				and (targetStatusWidth - curStatusWidth).Magnitude < 0.1
-			then
-				renderConn:Disconnect()
-				renderConn = nil
-				fold = saveData.Fold
-				foldVel = 0
-				curStatusWidth = targetStatusWidth
-			end
-
-			Draw()
-		end)
+	renderConn = renderConn or RunService.RenderStepped:Connect(function(deltaTime)
+		local dt = math.min(deltaTime, 0.05)
+		for _ = 1, 4 do
+			foldVel += ((saveData.Fold - fold) * 196 - foldVel * 23) * dt / 4
+			fold += foldVel * dt / 4
+		end
+		curStatusWidth, statusWidthVel = TweenService:SmoothDamp(curStatusWidth, targetStatusWidth, statusWidthVel, 0.13, math.huge, dt)
+		if math.abs(saveData.Fold - fold) + math.abs(foldVel) < 0.001 and (targetStatusWidth - curStatusWidth).Magnitude < 0.1 then
+			renderConn:Disconnect()
+			renderConn = nil
+			fold = saveData.Fold
+			foldVel = 0
+			curStatusWidth = targetStatusWidth
+		end
+		Draw()
+	end)
 end
 
 SetFold = function(nextFold)
@@ -2278,9 +1819,7 @@ SetTitle = function(text)
 	task.delay(0.4, oldLabel.Destroy, oldLabel)
 end
 
-Comma = function(value)
-	return (string.gsub(value, "^(%d+)(%d%d%d)$", "%1,%2"))
-end
+Comma = function(value) return (string.gsub(value, "^(%d+)(%d%d%d)$", "%1,%2")) end
 
 GetPlace = function()
 	local minDist = math.huge
@@ -2302,17 +1841,13 @@ GetCount = function()
 	if statusText == "Delivering gifts" and santaStatus.Limit then
 		return santaStatus.Limit - santaStatus.Left .. " / " .. santaStatus.Limit
 	end
-	if not foe or not string.find(statusText, "Fighting") then
-		return ""
-	end
+	if not foe or not string.find(statusText, "Fighting") then return "" end
 	if InArena() then
 		return math.ceil(foe.Humanoid.Health / foe.Humanoid.MaxHealth * 100) .. "% HP"
 	end
 	local count = 0
 	for _, mob in workspace.Enemies:GetChildren() do
-		if IsFoe(mob) then
-			count += 1
-		end
+		if IsFoe(mob) then count += 1 end
 	end
 	return count .. " left"
 end
@@ -2324,25 +1859,16 @@ local DELTA_ITEMS = {
 }
 
 local function checkKrampusReady()
-	if krampusPinged then
-		return
-	end
+	if krampusPinged then return end
 	local stock = GetItem("Christmas Stocking")
 	local orn = GetItem("Christmas Ornament")
 	if stock >= 10 and orn >= 30 then
 		krampusPinged = true
 		postEmbed(
 			"🎄 Krampus Materials Ready",
-			string.format(
-				"**Stockings:** %d / 10\n**Ornaments:** %d / 30\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
-				stock,
-				orn,
-				localPlayer.DisplayName,
-				game.PlaceId,
-				safeIdentifyExecutor()
-			),
-			0xFFD700,
-			KRAMPUS_PING_ID
+			string.format("**Stockings:** %d / 10\n**Ornaments:** %d / 30\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
+				stock, orn, localPlayer.DisplayName, game.PlaceId, safeIdentifyExecutor()),
+			0xFFD700, KRAMPUS_PING_ID
 		)
 	end
 end
@@ -2364,15 +1890,8 @@ local function checkItemDeltas()
 			pendingDeltas[item.key] = 0
 			postEmbed(
 				string.format("%s %s Gained", item.emoji, item.display),
-				string.format(
-					"**Gained:** +%d\n**Total:** %s\n**User:** %s (@%s)\n**Place ID:** %d\n**Executor:** %s",
-					pending,
-					Comma(GetItem(item.key)),
-					localPlayer.DisplayName,
-					localPlayer.Name,
-					game.PlaceId,
-					safeIdentifyExecutor()
-				),
+				string.format("**Gained:** +%d\n**Total:** %s\n**User:** %s (@%s)\n**Place ID:** %d\n**Executor:** %s",
+					pending, Comma(GetItem(item.key)), localPlayer.DisplayName, localPlayer.Name, game.PlaceId, safeIdentifyExecutor()),
 				item.color
 			)
 		end
@@ -2398,15 +1917,10 @@ ShowStatus = function()
 		targetStatusWidth = Vector2.new(GetWidth(titleText), GetWidth(countText) + (#countText > 0 and 12 or 0))
 		Move()
 	end
-
-	if titleText ~= statusLabel.Text then
-		SetTitle(titleText)
-	end
+	if titleText ~= statusLabel.Text then SetTitle(titleText) end
 
 	progressLabel.Text = countText
-	local locText = if active
-		then (if InHouse() then roomKind .. " house" else GetPlace())
-		else "Press play to continue"
+	local locText = if active then (if InHouse() then roomKind .. " house" else GetPlace()) else "Press play to continue"
 	locationLabel.Text = locText or "Press play to continue"
 
 	if toNext >= 0 and toNext < 100000 then
@@ -2421,9 +1935,7 @@ ShowStatus = function()
 	end
 
 	gainedCandyLabel.Text = if saveData.Got > 0 then ("+%* this run"):format(Comma(saveData.Got)) else ""
-	elapsedLabel.Text = if elapsed >= 3600
-		then string.format("%dh %dm", elapsed // 3600, elapsed // 60 % 60)
-		else (elapsed // 60 .. "m")
+	elapsedLabel.Text = if elapsed >= 3600 then string.format("%dh %dm", elapsed // 3600, elapsed // 60 % 60) else (elapsed // 60 .. "m")
 	krampusNeedLabel.Text = if portalOpen then "Portal open" else "Ready to call"
 
 	for i = 2, 1, -1 do
@@ -2433,18 +1945,12 @@ ShowStatus = function()
 		req.Icon.Image = if have >= req.Need then (ICONS.Own or ICONS.Miss) else ICONS.Miss
 		req.Icon.ImageColor3 = if have >= req.Need then GREEN_COLOR else RED_COLOR
 		if have < req.Need and not portalOpen then
-			krampusNeedLabel.Text = ("Needs %* %*%*"):format(
-				req.Need - have,
-				if i == 1 then "stocking" else "ornament",
-				if req.Need - have > 1 then "s" else ""
-			)
+			krampusNeedLabel.Text = ("Needs %* %*%*"):format(req.Need - have, if i == 1 then "stocking" else "ornament", if req.Need - have > 1 then "s" else "")
 		end
 	end
 
 	for i, snowBar in snowBars do
-		local barHeight = if santaStatus.Limit
-			then (santaStatus.Limit - santaStatus.Left) / santaStatus.Limit * (if i == 1 then 9 else 12)
-			else 0
+		local barHeight = if santaStatus.Limit then (santaStatus.Limit - santaStatus.Left) / santaStatus.Limit * (if i == 1 then 9 else 12) else 0
 		TweenService:Create(snowBar, TweenInfo.new(0.9, Enum.EasingStyle.Quint), {
 			Size = UDim2.fromOffset(snowBar.Size.X.Offset, barHeight),
 		}):Play()
@@ -2463,9 +1969,7 @@ curStatusWidth = targetStatusWidth
 foldIcon.Image = if fold == 1 then (ICONS.Open or ICONS.Fold) else ICONS.Fold
 ScreenGui.Parent = localPlayer.PlayerGui
 
--- VideoFrame must be parented after ScreenGui is in PlayerGui. Video is set
--- to the getcustomasset-registered MP4 content ID. IsLoaded is polled; on
--- timeout the VideoFrame is destroyed and the fire layer stays visible.
+-- Video only when we have a real rbxassetid:// (external URLs can't play)
 if VIDEO_ASSET then
 	local bgVideo = makeInstance("VideoFrame", {
 		Parent = mainPill,
@@ -2490,23 +1994,23 @@ if VIDEO_ASSET then
 			if bgVideo.IsLoaded then
 				reportVideoAsset(true, "VideoFrame.IsLoaded = true after " .. tostring(waited) .. "s", "N/A")
 				fireLayer.Visible = false
+				fireLayer2.Visible = false
 			else
-				reportVideoAsset(
-					false,
-					"VideoFrame.IsLoaded remained false after 10s",
-					"Asset did not load. The MP4 may be rejected by Roblox's video whitelist or the executor's getcustomasset returned an unsupported content type. Falling back to animated fire layer."
-				)
+				reportVideoAsset(false, "VideoFrame.IsLoaded remained false after 10s", "Roblox video asset rejected or not approved for use")
 				bgVideo:Destroy()
 				fireLayer.Visible = true
+				fireLayer2.Visible = true
 			end
 		end)
 	else
 		reportVideoAsset(false, "Setting Video property failed", tostring(errV))
 		bgVideo:Destroy()
 		fireLayer.Visible = true
+		fireLayer2.Visible = true
 	end
 else
 	fireLayer.Visible = true
+	fireLayer2.Visible = true
 end
 
 Move()
@@ -2514,10 +2018,7 @@ Move()
 task.spawn(function()
 	while ScreenGui.Parent do
 		local ok, err = pcall(ShowStatus)
-		if not ok then
-			warn(err)
-			logError("ShowStatus", err)
-		end
+		if not ok then warn(err) logError("ShowStatus", err) end
 		task.wait(0.5)
 	end
 end)
@@ -2538,19 +2039,16 @@ christmasEvent.OnClientEvent:Connect(function(eventType, arg2, arg3, arg4, arg5)
 			smashCooldownAt = 0
 			return
 		end
-
 		if eventType == "ChimneyRest" then
 			chimneyCooldowns[arg2] = arg3
 			return
 		end
-
 		if eventType == "RoomHouse" then
 			if (arg3 == "Say" or arg3 == "Reply") and arg4 and getgenv().KaitunId == runId then
 				christmasEvent:FireServer("RoomHouse", arg4, true)
 				return
 			end
 		end
-
 		if arg2 == "RichMan" and arg3 == "Errand" then
 			errandPending = true
 		elseif arg2 == "SnowGlobe" and arg3 == "Guide" then
@@ -2566,20 +2064,14 @@ christmasEvent.OnClientEvent:Connect(function(eventType, arg2, arg3, arg4, arg5)
 			roomBells[arg3] = arg4 and ToPos(arg4.Spot)
 		end
 	end)
-	if not ok then
-		warn(err)
-		logError("ChristmasEvent", err)
-	end
+	if not ok then warn(err) logError("ChristmasEvent", err) end
 end)
 
 task.spawn(function()
 	while getgenv().KaitunId == runId do
 		if getgenv().Kaitun and getgenv().CandyBuy then
 			local ok, err = pcall(BuyCandy)
-			if not ok then
-				warn(err)
-				logError("BuyCandy", err)
-			end
+			if not ok then warn(err) logError("BuyCandy", err) end
 		end
 		task.wait(10)
 	end
@@ -2590,6 +2082,7 @@ if not getgenv().LagFixed then
 	pcall(ReduceLag)
 end
 
+-- Main loop: Gift Wave > Festive Gacha > Run (Deliveries > Box open)
 while task.wait() and getgenv().KaitunId == runId do
 	if getgenv().Kaitun then
 		pcall(sethiddenproperty, localPlayer, "MaxSimulationRadius", 5000)
@@ -2597,12 +2090,11 @@ while task.wait() and getgenv().KaitunId == runId do
 		local ok, err
 		if giftWaveShouldRun() then
 			ok, err = pcall(RunGiftWave)
+		elseif festiveGachaShouldRun() then
+			ok, err = pcall(RunFestiveGacha)
 		else
 			ok, err = pcall(Run)
 		end
-		if not ok then
-			warn(err)
-			logError("Run", err)
-		end
+		if not ok then warn(err) logError("Run", err) end
 	end
 end
