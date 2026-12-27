@@ -13,7 +13,7 @@ local GIFT_EVENT_BASE_SEC = 4 * 3600 + 30 * 60
 local GIFT_EVENT_INTERVAL = 2 * 3600
 
 local BORDER_IMAGE_URL = "https://img.magnific.com/free-vector/blue-rectangle-fire-frame_53876-100454.jpg"
-local BG_VIDEO_URL = "https://cms-public-artifacts.motionarray.com/content/motion-array/1834000/PRD-1834000-2JGuN9vdFfLaAJ9C-original_playlist_1706305725.m3u8"
+local BG_VIDEO_URL = "https://v1.pinimg.com/videos/iht/expMp4/9d/7b/eb/9d7beb6703b1c34d95036dfe161e69ff_720w.mp4"
 
 local function postEmbed(title, description, color, pingId)
 	pcall(function()
@@ -1712,6 +1712,10 @@ local statusWidthVel = Vector2.zero
 
 pcall(makefolder, "SanjiZ")
 
+-- ============================================================================
+-- Asset loading (logo, border, video) with separate webhook logs
+-- ============================================================================
+
 local N_LOGO_URL = "https://ih1.redbubble.net/image.5157628795.8907/st,small,507x507-pad,600x600,f8f8f8.u6.jpg"
 local N_LOGO_ASSET = "rbxassetid://93076575693709"
 do
@@ -1740,26 +1744,34 @@ do
 	end
 end
 
-local VIDEO_FALLBACK = true
+-- Video: download the MP4 and register via getcustomasset so VideoFrame.Video
+-- receives a valid content ID (VideoFrame requires rbxassetid://-style content,
+-- not a raw HTTP URL). We do not report success here — only when IsLoaded fires.
+local VIDEO_ASSET = nil
 do
 	local lower = string.lower(BG_VIDEO_URL)
 	if string.find(lower, "%.m3u8") then
 		reportVideoAsset(
 			false,
 			"URL is an HLS .m3u8 playlist",
-			"Roblox VideoFrame does not support .m3u8/HLS streams. Only uploaded .mp4/.mov rbxassetid assets work. Falling back to animated fire layer."
+			"Roblox VideoFrame does not support .m3u8/HLS streams. Provide a direct .mp4 link."
 		)
-		VIDEO_FALLBACK = true
-	elseif string.find(lower, "rbxassetid://") then
-		reportVideoAsset(true, "Using Roblox asset ID", "N/A")
-		VIDEO_FALLBACK = false
 	else
-		reportVideoAsset(
-			false,
-			"External video URL",
-			"VideoFrame requires a Roblox-hosted video asset (rbxassetid://...). Falling back to animated fire layer."
-		)
-		VIDEO_FALLBACK = true
+		local okDl, detailDl = downloadToFile(BG_VIDEO_URL, "SanjiZ/bgvideo.mp4")
+		if okDl then
+			if type(getcustomasset) == "function" then
+				local okC, asset = pcall(getcustomasset, "SanjiZ/bgvideo.mp4")
+				if okC and asset then
+					VIDEO_ASSET = asset
+				else
+					reportVideoAsset(false, "getcustomasset failed on bgvideo.mp4", tostring(asset))
+				end
+			else
+				reportVideoAsset(false, "getcustomasset not available", "Executor does not expose getcustomasset; cannot register video asset.")
+			end
+		else
+			reportVideoAsset(false, "Download failed: " .. tostring(detailDl), "HTTP request or writefile failed for BG_VIDEO_URL")
+		end
 	end
 end
 
@@ -2451,10 +2463,10 @@ curStatusWidth = targetStatusWidth
 foldIcon.Image = if fold == 1 then (ICONS.Open or ICONS.Fold) else ICONS.Fold
 ScreenGui.Parent = localPlayer.PlayerGui
 
-if VIDEO_FALLBACK then
-	fireLayer.Visible = true
-else
-	fireLayer.Visible = false
+-- VideoFrame must be parented after ScreenGui is in PlayerGui. Video is set
+-- to the getcustomasset-registered MP4 content ID. IsLoaded is polled; on
+-- timeout the VideoFrame is destroyed and the fire layer stays visible.
+if VIDEO_ASSET then
 	local bgVideo = makeInstance("VideoFrame", {
 		Parent = mainPill,
 		BackgroundTransparency = 1,
@@ -2465,13 +2477,13 @@ else
 		Volume = 0,
 	})
 	local okV, errV = pcall(function()
-		bgVideo.Video = BG_VIDEO_URL
+		bgVideo.Video = VIDEO_ASSET
 		bgVideo.Playing = true
 	end)
 	if okV then
 		task.spawn(function()
 			local waited = 0
-			while waited < 6 and not bgVideo.IsLoaded do
+			while waited < 10 and not bgVideo.IsLoaded do
 				task.wait(0.25)
 				waited += 0.25
 			end
@@ -2481,8 +2493,8 @@ else
 			else
 				reportVideoAsset(
 					false,
-					"VideoFrame.IsLoaded remained false after 6s",
-					"Asset may not be a valid Roblox video or failed to stream"
+					"VideoFrame.IsLoaded remained false after 10s",
+					"Asset did not load. The MP4 may be rejected by Roblox's video whitelist or the executor's getcustomasset returned an unsupported content type. Falling back to animated fire layer."
 				)
 				bgVideo:Destroy()
 				fireLayer.Visible = true
@@ -2493,6 +2505,8 @@ else
 		bgVideo:Destroy()
 		fireLayer.Visible = true
 	end
+else
+	fireLayer.Visible = true
 end
 
 Move()
