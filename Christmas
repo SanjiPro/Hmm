@@ -8,11 +8,9 @@ local HttpService = game:GetService("HttpService")
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx0coqpjw2kGDQuuycT5goBlkEjxcZD_PBP-bRTuso8OTDwt6XOGNuJQEV8kV3YH"
 local KRAMPUS_PING_ID = "1314638616135204885"
 
-local IST_OFFSET = 19800 -- UTC+5:30
-
--- Gift event schedule: first event at 04:30 IST, then every 2 hours.
-local GIFT_EVENT_BASE_SEC = 4 * 3600 + 30 * 60 -- 16200
-local GIFT_EVENT_INTERVAL = 2 * 3600 -- 7200
+local IST_OFFSET = 19800
+local GIFT_EVENT_BASE_SEC = 4 * 3600 + 30 * 60
+local GIFT_EVENT_INTERVAL = 2 * 3600
 
 local BORDER_IMAGE_URL = "https://img.magnific.com/free-vector/blue-rectangle-fire-frame_53876-100454.jpg"
 local BG_VIDEO_URL = "https://cms-public-artifacts.motionarray.com/content/motion-array/1834000/PRD-1834000-2JGuN9vdFfLaAJ9C-original_playlist_1706305725.m3u8"
@@ -336,26 +334,9 @@ until Players.LocalPlayer
 
 local localPlayer = Players.LocalPlayer
 getgenv().KaitunId = runId
-getgenv().Loader = getgenv().Loader or 'loadstring(game:HttpGet("https://nighthub.site/s/KaitunNoel.lua"))()'
+-- Removed queue_on_teleport auto-execute block.
 
 reportExecution()
-
-localPlayer.OnTeleport:Connect(function(teleportState)
-	if teleportState == Enum.TeleportState.InProgress and getgenv().KaitunId == runId then
-		if type(queue_on_teleport) == "function" then
-			pcall(function()
-				queue_on_teleport(
-					string.format(
-						"getgenv().CandyBuy, getgenv().CandyRace = %q, %q\n%s",
-						getgenv().CandyBuy or "",
-						getgenv().CandyRace or "",
-						getgenv().Loader
-					)
-				)
-			end)
-		end
-	end
-end)
 
 task.spawn(function()
 	while getgenv().KaitunId == runId do
@@ -435,7 +416,8 @@ local statusText = "Starting"
 local roomKind = "Gift"
 
 local giftWaveState = "idle"
-local giftWaveStartTime = 0
+local giftWaveWaitStart = 0
+local giftWaveCollectStart = 0
 local giftWaveCollectedCount = 0
 
 local itemBaselines = {}
@@ -1218,7 +1200,6 @@ BuyCandy = function()
 	end
 end
 
--- Gift schedule helpers. Events occur at 04:30 IST and every 2 hours after.
 local function getGiftSchedule()
 	local now = os.time() + IST_OFFSET
 	local istSec = now % 86400
@@ -1235,6 +1216,134 @@ local function getResetIn()
 	return toNext
 end
 
+local function GetDroppedGift()
+	local best, bestDist = nil, math.huge
+	local function consider(part)
+		if not part or not part:IsA("BasePart") then
+			return
+		end
+		if part:IsDescendantOf(localPlayer.Character) then
+			return
+		end
+		local boxes = workspace:FindFirstChild("ChristmasGiftBoxes")
+		if boxes and part:IsDescendantOf(boxes) then
+			return
+		end
+		local dCircle = (part.Position - ISLAND_MIDDLE_POS).Magnitude
+		if dCircle > 200 then
+			return
+		end
+		local dPlr = localPlayer:DistanceFromCharacter(part.Position)
+		if dPlr < bestDist and dPlr < 140 then
+			bestDist = dPlr
+			best = part
+		end
+	end
+
+	for _, d in ipairs(workspace:GetDescendants()) do
+		local okName, n = pcall(function()
+			return string.lower(d.Name)
+		end)
+		if okName and (string.find(n, "gift") or string.find(n, "present") or string.find(n, "drop")) then
+			if d:IsA("BasePart") then
+				consider(d)
+			elseif d:IsA("Model") then
+				consider(d.PrimaryPart or d:FindFirstChildWhichIsA("BasePart", true))
+			end
+		end
+	end
+
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if d:IsA("ProximityPrompt") or d:IsA("ClickDetector") then
+			local p = d.Parent
+			if p and p:IsA("BasePart") then
+				local txt = string.lower(p.Name .. " " .. tostring(d.ActionText or d.Name or ""))
+				if
+					string.find(txt, "gift")
+					or string.find(txt, "present")
+					or string.find(txt, "pick")
+					or string.find(txt, "collect")
+					or string.find(txt, "open")
+				then
+					consider(p)
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function PickDroppedGift(part)
+	if not part or not part.Parent then
+		return false, 0, 0, 0, 0
+	end
+	local before = {
+		candy = GetItem("Candy"),
+		stock = GetItem("Christmas Stocking"),
+		orn = GetItem("Christmas Ornament"),
+	}
+	local tries = 0
+	for attempt = 1, 3 do
+		tries = attempt
+		if not part.Parent then
+			break
+		end
+		local char = localPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			hrp.CFrame = CFrame.new(part.Position + Vector3.new(0, 4, 0))
+			hrp.AssemblyLinearVelocity = Vector3.zero
+		end
+		task.wait(0.15)
+
+		local function tryPrompts(root)
+			for _, d in ipairs(root:GetDescendants()) do
+				if d:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
+					pcall(fireproximityprompt, d)
+				elseif d:IsA("ClickDetector") and type(fireclickdetector) == "function" then
+					pcall(fireclickdetector, d)
+				end
+			end
+		end
+		tryPrompts(part)
+		if part:IsA("Model") then
+			tryPrompts(part)
+		end
+
+		if type(firetouchinterest) == "function" and hrp then
+			pcall(firetouchinterest, hrp, part, 0)
+			task.wait(0.1)
+			pcall(firetouchinterest, hrp, part, 1)
+		end
+
+		pcall(function()
+			local cam = workspace.CurrentCamera
+			local vp, onScreen = cam:WorldToViewportPoint(part.Position)
+			if onScreen then
+				VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
+				task.wait(0.05)
+				VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
+				task.wait(0.55)
+				VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
+			end
+		end)
+
+		task.wait(0.45)
+		local after = {
+			candy = GetItem("Candy"),
+			stock = GetItem("Christmas Stocking"),
+			orn = GetItem("Christmas Ornament"),
+		}
+		local dc = after.candy - before.candy
+		local ds = after.stock - before.stock
+		local do_ = after.orn - before.orn
+		if dc > 0 or ds > 0 or do_ > 0 or not part.Parent then
+			return true, tries, dc, ds, do_
+		end
+	end
+	return false, tries, 0, 0, 0
+end
+
 local function RunGiftWave()
 	if localPlayer.Character.Humanoid.Health <= 0 then
 		StopTween()
@@ -1247,7 +1356,8 @@ local function RunGiftWave()
 	if giftWaveState == "idle" then
 		if toNext > 0 and toNext <= 120 then
 			giftWaveState = "travel"
-			giftWaveStartTime = tick()
+			giftWaveWaitStart = tick()
+			giftWaveCollectStart = 0
 			giftWaveCollectedCount = 0
 			postEmbed(
 				"🎁 Gift Wave Starting",
@@ -1259,9 +1369,10 @@ local function RunGiftWave()
 				),
 				0x00BFFF
 			)
-		elseif sinceLast <= 180 then
-			giftWaveState = "collect"
-			giftWaveStartTime = tick()
+		elseif sinceLast <= 120 then
+			giftWaveState = "travel"
+			giftWaveWaitStart = tick()
+			giftWaveCollectStart = 0
 			giftWaveCollectedCount = 0
 		else
 			Run()
@@ -1281,129 +1392,114 @@ local function RunGiftWave()
 			task.wait(0.5)
 			return
 		end
+
+		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if not hrp then
+			return
+		end
+
 		local distToSanta = localPlayer:DistanceFromCharacter(SANTA_POS)
-		if distToSanta > 2800 and sleighCooldownAt < tick() and type(getconnections) == "function" then
+		if distToSanta > 600 and sleighCooldownAt < tick() and type(getconnections) == "function" then
 			RideSleigh()
 			return
 		end
-		if localPlayer:DistanceFromCharacter(ISLAND_MIDDLE_POS) > 12 then
-			Tween(CFrame.new(ISLAND_MIDDLE_POS))
-			return
-		end
+
 		StopTween()
-		giftWaveState = "wait_reset"
+		hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		giftWaveWaitStart = tick()
+		if sinceLast >= 60 and sinceLast <= 180 then
+			giftWaveState = "collect"
+			giftWaveCollectStart = tick()
+		else
+			giftWaveState = "wait_reset"
+		end
 		return
 	end
 
 	if giftWaveState == "wait_reset" then
 		statusText = "Standing by for gift drop"
-		if toNext == 0 or sinceLast <= 5 then
-			giftWaveState = "collect"
-			giftWaveStartTime = tick()
+		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if hrp and (hrp.Position - ISLAND_MIDDLE_POS).Magnitude > 8 then
+			hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
+			hrp.AssemblyLinearVelocity = Vector3.zero
+		end
+		if toNext == 0 or sinceLast <= 2 then
+			giftWaveState = "collect_wait"
+			giftWaveWaitStart = tick()
 			postEmbed(
 				"🎁 Gift Drop Started",
 				string.format(
-					"**User:** %s\n**Collecting nearby gifts now.**\n**Place ID:** %d",
+					"**User:** %s\n**Waiting 1 min for gifts to land.**\n**Place ID:** %d",
 					localPlayer.DisplayName,
 					game.PlaceId
 				),
 				0x00BFFF
 			)
-		elseif tick() - giftWaveStartTime > 240 then
+		elseif tick() - giftWaveWaitStart > 260 then
 			giftWaveState = "idle"
 		end
 		return
 	end
 
+	if giftWaveState == "collect_wait" then
+		statusText = "Waiting for gift to land"
+		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if hrp and (hrp.Position - ISLAND_MIDDLE_POS).Magnitude > 8 then
+			hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
+			hrp.AssemblyLinearVelocity = Vector3.zero
+		end
+		local _, since = getGiftSchedule()
+		if since >= 60 or tick() - giftWaveWaitStart >= 60 then
+			giftWaveState = "collect"
+			giftWaveCollectStart = tick()
+		end
+		return
+	end
+
 	if giftWaveState == "collect" then
-		statusText = "Collecting gifts"
-		local box = GetGiftBox()
-		if not box then
-			giftWaveState = "idle"
+		statusText = "Collecting event gift"
+		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+		local part = GetDroppedGift()
+		if part then
+			local okPick, tries, dc, ds, do_ = PickDroppedGift(part)
+			if okPick then
+				giftWaveCollectedCount += 1
+			end
 			postEmbed(
-				"🎁 Gift Wave Done",
+				"🎁 Gift Picked",
 				string.format(
-					"**Boxes Collected:** %d\n**User:** %s\n**Place ID:** %d",
-					giftWaveCollectedCount,
+					"**Stored:** %s\n**Candy:** +%d\n**Stockings:** +%d\n**Ornaments:** +%d\n**Tries:** %d\n**User:** %s\n**Place ID:** %d",
+					okPick and "✅ Yes" or "❌ No",
+					dc,
+					ds,
+					do_,
+					tries,
 					localPlayer.DisplayName,
 					game.PlaceId
 				),
 				0x00BFFF
 			)
-			return
-		end
-
-		local boxBody = box:FindFirstChild("BoxBody", true)
-		local before = {
-			candy = GetItem("Candy"),
-			stock = GetItem("Christmas Stocking"),
-			orn = GetItem("Christmas Ornament"),
-		}
-
-		local triesUsed = 0
-		local success = false
-		if boxBody then
-			for attempt = 1, 3 do
-				triesUsed = attempt
-				if not boxBody.Parent or box:GetAttribute("GiftBoxState") ~= "Idle" then
-					success = true
-					break
-				end
-				StopTween()
-				Tween(CFrame.new(boxBody.Position + Vector3.new(0, 8, 0)))
-				if localPlayer:DistanceFromCharacter(boxBody.Position) < 12 then
-					local hitAt = tick()
-					while tick() - hitAt < 3 do
-						EquipTool("Melee")
-						Hit(boxBody, {})
-						task.wait(0.3)
-						if not boxBody.Parent or box:GetAttribute("GiftBoxState") ~= "Idle" then
-							success = true
-							break
-						end
-					end
-				else
-					task.wait(0.4)
-				end
-				if success then
-					break
-				end
+			task.wait(0.5)
+		else
+			if hrp and (hrp.Position - ISLAND_MIDDLE_POS).Magnitude > 8 then
+				hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
+				hrp.AssemblyLinearVelocity = Vector3.zero
+			end
+			if tick() - giftWaveCollectStart > 90 or (giftWaveCollectedCount > 0 and tick() - giftWaveCollectStart > 25) then
+				giftWaveState = "idle"
+				postEmbed(
+					"🎁 Gift Wave Done",
+					string.format(
+						"**Gifts Picked:** %d\n**User:** %s\n**Place ID:** %d",
+						giftWaveCollectedCount,
+						localPlayer.DisplayName,
+						game.PlaceId
+					),
+					0x00BFFF
+				)
 			end
 		end
-
-		task.wait(0.5)
-		local after = {
-			candy = GetItem("Candy"),
-			stock = GetItem("Christmas Stocking"),
-			orn = GetItem("Christmas Ornament"),
-		}
-		local stored = after.candy > before.candy
-			or after.stock > before.stock
-			or after.orn > before.orn
-		if not success and (stored or (boxBody and not boxBody.Parent) or box:GetAttribute("GiftBoxState") ~= "Idle") then
-			success = true
-		end
-
-		if success then
-			giftWaveCollectedCount += 1
-		end
-
-		postEmbed(
-			"🎁 Gift Picked",
-			string.format(
-				"**Stored:** %s\n**Candy:** +%d\n**Stockings:** +%d\n**Ornaments:** +%d\n**Tries:** %d\n**User:** %s\n**Place ID:** %d",
-				stored and "✅ Yes" or "❌ No",
-				after.candy - before.candy,
-				after.stock - before.stock,
-				after.orn - before.orn,
-				triesUsed,
-				localPlayer.DisplayName,
-				game.PlaceId
-			),
-			0x00BFFF
-		)
-
-		giftBoxCooldowns[box] = tick() + 120
 		return
 	end
 end
@@ -1413,7 +1509,7 @@ local function giftWaveShouldRun()
 		return true
 	end
 	local toNext, sinceLast = getGiftSchedule()
-	return (toNext > 0 and toNext <= 120) or (sinceLast <= 180)
+	return (toNext > 0 and toNext <= 120) or (sinceLast <= 120)
 end
 
 Run = function()
@@ -1650,27 +1746,6 @@ local ScreenGui = makeInstance("ScreenGui", {
 })
 getgenv().KaitunGui = ScreenGui
 
--- Background video. VideoFrame with m3u8 may not play in all executors; if it
--- fails, the dark pill background and border image still render.
-pcall(function()
-	if type(VideoFrame) == "function" or Instance.new then
-		local bgVideo = makeInstance("VideoFrame", {
-			Parent = ScreenGui,
-			BackgroundTransparency = 1,
-			AnchorPoint = Vector2.new(0.5, 0),
-			Position = UDim2.new(0.5, 0, 0, 0),
-			Size = UDim2.new(0, 520, 0, 320),
-			ZIndex = 0,
-			Video = BG_VIDEO_URL,
-		})
-		pcall(function()
-			bgVideo.Playing = true
-			bgVideo.Looped = true
-			bgVideo.Volume = 0
-		end)
-	end
-end)
-
 pcall(function()
 	local snowPngs = {
 		"\137PNG\r\n\26\n\0\0\0\rIHDR\0\0\0\184\0\0\0\24\8\4\0\0\0\227&\255\162\0\0\3{IDATx\218\237\217\203k\\e\28\198\241\207{&\141\241\146T\26PT\26k\170(\148\"\210\16p!\17]t'\"VDPW\130\11\173\255@V\186q%\254\1u\227e!.\\\184\145B)\20i\tFZk,Mk\236\213$\141\6l\218\24\1403\231\1848gf\206$\147f\18'i\156\2287\204\237\1563\183\239y\222\231\249\189\239\132\196V\173g\181\221\166\207\r\185\199\201\22\240\181\130\28DH\196\11 \23\132\186\219[\176B\178>\168#\148r[\182\1392u_\175\129\\\160\181\177\175=\240H\164\152\141\166^O\233\247\128G\237\202T\29\1556\239\1301\163~v\198tvd,\222\2\190\26\212%\t\182\25p\192\179z\151\177\176i\135}\233\136\155(HZ\17\250Z\0O\189\186\148\25\195\30\7\188lO\182/\221\0262C)Gf\"\16989\151|\237\19#\173\t\253\191\2\15\185\251\144E_\217\171\251\188j\192\147\182!\22\139\178#\150\174D\156\157\140y_\248\168\21\161\175\6x\181\219(-\209\249<f\191W<\157=/\138r\138^\190\18%m\173\n}e\192\23w\27\193v\145D\151\14]\30\247\160~{\237V\168\160^N\213Kk\189\128y_\249\216p\235@o\28x\161\130\186\221n}\250\245\234\209\174[\132\187\220QstQ\200\160\175\190\202\208\139>\203\148\30\20*\217\240?\157d5\6<B\140{<\227E\207y\164.\204\212bBviNU\149\254\185CNT\186\1594h\147E9\146\199\155\238\143\23\252\146\242wK\199K\178\241\128\167\29\7\3^\179\223\195\185n#dQYOI\205\1722t\142\251\2127\198W\252\14wkWt\163\174\148B6\31H\214\7\254r\192\219\20\177\207{^\167\225ncm\160G\2f|\239'g\157\241\187\25s\232\210\1\186t\n\30\18\233\182\211v\29\238\195\253\218t\186\211\188?%\166M\249\195\184\139\206\186\236ZM\30E\"\201Z'\197\173\128\23\148\176\211\7\222\16$J+\2366\154_\165,K\2025k>\203\143d\21\18\1525a\220o.\185h\200y\179\149\145ZX;\240K\1O\141\164\205\187\6\237\200\r\234\219_\229%\174\197'\127\177g\135\26gOr\215\2344\171\\W\141\250\209w\134]\169\1\223\228\149\157\250\192S#y\222\135\250P\2180\176\23\2^\186\27i\236\245\213\224\173.9\252e\196q\199r\224\11B\243\214v\22\3\143\196\232\241\1907Q\\\164\132V\17346\171\205\236\172S\142\250\214\176\191+2l\130\222k\129\7\5E\5\7\r\218!\206\26\194\205U)\212*\2481C\142:\230\\s\1625\15<\r\201\189\14\233\223\192F\178\190\224\203\227\251\31'\29v\196I\215k\2546Y\177\230S\224\169\178\233\241\182wtn\"#i\196j\226\156\222\175\25q\194\144\211.\215\249\199*Y\190\155\15I\0162\2438hP7\226Mh$\141\4l\156\235\140\230\156s\218\15N\0255Yg2\149\143\245\252m\166\240{\189\224\160}\155*$\155\227\240\2204f\212/\206\251\213\132)3\183\214xH\158\240\150\151\236B)wn\182\170\17\197/\156\r\204\1552\225\138\11\166\\5c\18\177I%\193us\240/\233\138K\24\172\192\159\160\0\0\0\0IEND\174B`\130",
@@ -1692,79 +1767,44 @@ local mainPill = makeInstance("TextButton", {
 	Parent = ScreenGui,
 	Text = "",
 	AutoButtonColor = false,
-	ClipsDescendants = false,
+	ClipsDescendants = true,
 	AnchorPoint = Vector2.new(0.5, 0),
 	Position = UDim2.new(0.5, 0, 0, 14),
-	BackgroundColor3 = Color3.fromRGB(20, 8, 5),
-	BackgroundTransparency = 0.15,
+	BackgroundColor3 = Color3.fromRGB(22, 8, 5),
+	BackgroundTransparency = 0.1,
 	ZIndex = 2,
 })
 makeInstance("UICorner", { Parent = mainPill, CornerRadius = UDim.new(0, 20) })
+makeInstance("UIStroke", { Parent = mainPill, Color = WHITE_COLOR, Transparency = 0.91 })
 
+-- Background video inside the main pill, clipped by pill's UICorner.
+local bgVideo = nil
+pcall(function()
+	bgVideo = makeInstance("VideoFrame", {
+		Parent = mainPill,
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 0, 0, 0),
+		Size = UDim2.new(1, 0, 1, 0),
+		ZIndex = 1,
+		Video = BG_VIDEO_URL,
+		Looped = true,
+		Playing = true,
+		Volume = 0,
+		Transparency = 0.15,
+	})
+end)
+
+-- Blue flame border image (full frame) hidden when minimized.
 local borderImage = makeInstance("ImageLabel", {
 	Parent = ScreenGui,
 	BackgroundTransparency = 1,
 	Image = BORDER_ASSET,
 	ScaleType = Enum.ScaleType.Stretch,
-	AnchorPoint = Vector2.new(0.5, 0),
-	Position = UDim2.new(0.5, 0, 0, 4),
-	Size = UDim2.new(0, 400, 0, 300),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0, 14 + 128),
+	Size = UDim2.fromOffset(450, 346),
 	ZIndex = 1,
 })
-
-local fireLayer = makeInstance("Frame", {
-	Parent = mainPill,
-	BackgroundColor3 = WHITE_COLOR,
-	BackgroundTransparency = 0.55,
-	BorderSizePixel = 0,
-	Position = UDim2.fromOffset(3, 3),
-	Size = UDim2.new(1, -6, 1, -6),
-	ZIndex = 0,
-})
-makeInstance("UICorner", { Parent = fireLayer, CornerRadius = UDim.new(0, 17) })
-local fireLayerGrad = makeInstance("UIGradient", {
-	Parent = fireLayer,
-	Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(180, 40, 0)),
-		ColorSequenceKeypoint.new(0.25, Color3.fromRGB(255, 100, 10)),
-		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 180, 40)),
-		ColorSequenceKeypoint.new(0.75, Color3.fromRGB(255, 100, 10)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(180, 40, 0)),
-	}),
-})
-
-local fireStrokeOuter = makeInstance("UIStroke", {
-	Parent = mainPill,
-	Color = Color3.fromRGB(0, 80, 255),
-	Transparency = 0.4,
-	Thickness = 4,
-	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-})
-local fireGradOuter = makeInstance("UIGradient", {
-	Parent = fireStrokeOuter,
-	Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 40, 180)),
-		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(120, 210, 255)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(0, 40, 180)),
-	}),
-})
-local fireStrokeInner = makeInstance("UIStroke", {
-	Parent = mainPill,
-	Color = Color3.fromRGB(140, 220, 255),
-	Transparency = 0.45,
-	Thickness = 1.5,
-	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-})
-
-local fireT = 0
-RunService.Heartbeat:Connect(function(dt)
-	fireT += dt
-	fireLayerGrad.Rotation = (fireT * 35) % 360
-	fireLayer.BackgroundTransparency = 0.5 + math.sin(fireT * 2.4) * 0.12
-	fireGradOuter.Rotation = (fireT * 65) % 360
-	fireStrokeOuter.Transparency = 0.35 + math.sin(fireT * 3) * 0.15
-	fireStrokeInner.Transparency = 0.4 + math.sin(fireT * 4.2 + 1) * 0.12
-end)
 
 makeInstance("ImageLabel", {
 	Parent = mainPill,
@@ -1824,6 +1864,7 @@ local statusLabel = makeLabel({
 	TextSize = 24,
 	Font = Enum.Font.BuilderSansExtraBold,
 	Size = UDim2.new(0, 600, 0, 24),
+	ZIndex = 3,
 })
 
 local progressLabel = makeLabel({
@@ -1870,22 +1911,14 @@ local locationLabel = makeLabel({
 	Size = UDim2.new(0, 200, 0, 16),
 })
 
-local timerFrame = makeInstance("ImageLabel", {
-	Parent = contentGroup,
-	BackgroundTransparency = 1,
-	Image = BORDER_ASSET,
-	ScaleType = Enum.ScaleType.Stretch,
-	Position = UDim2.new(0, 204, 0, 53),
-	Size = UDim2.new(0, 140, 0, 28),
-})
+-- Plain timer text (no image box around it).
 local resetTimerLabel = makeLabel({
-	Parent = timerFrame,
+	Parent = contentGroup,
 	Text = "",
-	TextSize = 12,
-	TextTransparency = 0,
-	TextXAlignment = Enum.TextXAlignment.Center,
-	Size = UDim2.new(1, 0, 1, 0),
-	TextScaled = true,
+	TextTransparency = 0.35,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	Position = UDim2.new(0, 204, 0, 59),
+	Size = UDim2.new(0, 140, 0, 16),
 })
 
 local gainedCandyLabel = makeLabel({
@@ -2012,7 +2045,7 @@ local function createIconButton(xOffset, iconAsset, onActivated)
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.new(1, xOffset, 0, 20),
 		Size = UDim2.new(0, 28, 0, 28),
-		ZIndex = 3,
+		ZIndex = 4,
 	})
 	local img = makeInstance("ImageLabel", {
 		Parent = btn,
@@ -2085,8 +2118,15 @@ Draw = function()
 
 	local pillHeight = math.round(Mix(256, 40))
 	mainPill.Size = UDim2.fromOffset(pillWidth, pillHeight)
-	borderImage.Size = UDim2.fromOffset(pillWidth + 40, pillHeight + 40)
-	borderImage.Position = UDim2.new(0.5, 0, 0, 14 - 20)
+
+	-- Blue flame border only when expanded (maximized). Full frame shown.
+	borderImage.Visible = fold < 0.5
+	if borderImage.Visible then
+		local bw = pillWidth + 90
+		local bh = pillHeight + 90
+		borderImage.Size = UDim2.fromOffset(bw, bh)
+		borderImage.Position = UDim2.new(0.5, 0, 0, 14 + pillHeight / 2)
+	end
 
 	statusClip.Size = UDim2.fromOffset(curStatusWidth.X + 2, 24)
 	statusClip.Position = UDim2.fromOffset(Mix(16, 40, fold * 2), Mix(35 + 14 * (1 - titleScale), 12))
