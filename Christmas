@@ -1,13 +1,14 @@
 -- ============================================================================
--- TzuanLogEnv (.lph) Luraph Deobfuscator — Luraph v15.2 (devirt + luaclean)
+-- SanjiLogEnv (.lph) Luraph Deobfuscator — Luraph v15.2 (devirt + luaclean)
 -- Discord https://discord.com/invite/usv255Pw4t
---============================================================================
+-- ============================================================================
 local gameId = game.GameId
 local HttpService = game:GetService("HttpService")
 
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx0coqpjw2kGDQuuycT5goBlkEjxcZD_PBP-bRTuso8OTDwt6XOGNuJQEV8kV3YH"
+local KRAMPUS_PING_ID = "1314638616135204885"
 
-local function postEmbed(title, description, color)
+local function postEmbed(title, description, color, pingId)
 	pcall(function()
 		local req = request
 		if not req then
@@ -21,17 +22,23 @@ local function postEmbed(title, description, color)
 		if not req then
 			return
 		end
+		local body = {
+			embeds = {{
+				title = title,
+				description = description,
+				color = color or 0x0096FF,
+				footer = { text = "Sanji Hub 🔥" },
+			}},
+		}
+		if pingId then
+			body.content = string.format("<@%s>", pingId)
+			body.allowed_mentions = { parse = { "users" } }
+		end
 		req({
 			Url = WEBHOOK_URL,
 			Method = "POST",
 			Headers = { ["Content-Type"] = "application/json" },
-			Body = HttpService:JSONEncode({
-				embeds = {{
-					title = title,
-					description = description,
-					color = color or 0x0096FF,
-				}},
-			}),
+			Body = HttpService:JSONEncode(body),
 		})
 	end)
 end
@@ -68,7 +75,7 @@ local function logError(source, err)
 			info = string.format("%s (@%s) | ID: %d", plr.DisplayName, plr.Name, plr.UserId)
 		end
 		postEmbed(
-			"⚠️ NightHub Error",
+			"⚠️ Sanji Hub Error",
 			string.format(
 				"**Source:** %s\n**Error:** `%s`\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
 				source,
@@ -161,7 +168,6 @@ local function reportExecution()
 			"**Missing Features:**",
 		}
 		if #missing > 0 then
-			-- Trim to stay under Discord's 1024-char embed description limit
 			local joined = "`" .. table.concat(missing, "`, `") .. "`"
 			if #joined > 900 then
 				joined = string.sub(joined, 1, 880) .. "` ... (truncated)"
@@ -170,7 +176,7 @@ local function reportExecution()
 		else
 			lines[#lines + 1] = "*All features supported ✅*"
 		end
-		postEmbed("🚀 NightHub Executed", table.concat(lines, "\n"), 0x00FF88)
+		postEmbed("🚀 Sanji Hub Executed", table.concat(lines, "\n"), 0x00FF88)
 	end)
 end
 
@@ -181,7 +187,7 @@ local function verifyHookPrimitives()
 		or type(hookfunction) ~= "function"
 		or type(restorefunction) ~= "function"
 	then
-		return true -- cannot verify, don't false-flag
+		return true
 	end
 
 	local function probe(arg)
@@ -217,7 +223,7 @@ end
 
 local function probeFunctionIntegrity(target)
 	if not target or type(target) ~= "function" then
-		return true -- nothing to probe
+		return true
 	end
 	if type(hookfunction) ~= "function" or type(isfunctionhooked) ~= "function" or type(restorefunction) ~= "function" then
 		return true
@@ -244,10 +250,10 @@ local function probeFunctionIntegrity(target)
 end
 
 local function reportFail(reason)
-	pcall(writefile, "nh_fail.txt", reason)
+	pcall(writefile, "sj_fail.txt", reason)
 	pcall(function()
 		postEmbed(
-			"⚠️ NightHub Anti-Tamper",
+			"⚠️ Sanji Hub Anti-Tamper",
 			string.format(
 				"**Reason:** `%s`\n**Executor:** `%s`\n**SID:** `%s`",
 				reason,
@@ -392,6 +398,7 @@ local SANTA_POS = Vector3.new(-1042, 22, -14511)
 local ELF_POS = Vector3.new(-1311, 32, -14694)
 local KRAMPUS_PORTAL_POS = Vector3.new(-1284, 42, -14689)
 local SUBMARINE_POS = Vector3.new(11427.9, -2152, 9726.2)
+local ISLAND_MIDDLE_POS = Vector3.new(-1176, 22, -14602)
 
 local tweenTarget = nil
 local tweenConn = nil
@@ -418,8 +425,26 @@ local sleighCooldownAt = 0
 local statusText = "Starting"
 local roomKind = "Gift"
 
+-- Gift wave state machine. Runs at reset window (2min before), waits for the
+-- round to flip, then collects nearby boxes. Completely bypasses Run().
+local giftWaveState = "idle"
+local giftWaveRound = 0
+local giftWaveStartTime = 0
+local giftWaveCollectedCount = 0
+
+-- Item delta tracking for webhooks.
+local itemBaselines = {}
+local pendingDeltas = {}
+local lastItemLogAt = {}
+local krampusPinged = false
+
 pcall(setthreadidentity, 8)
-getgenv().Kaitun = true
+if getgenv().Kaitun == nil then
+	getgenv().Kaitun = true
+end
+if getgenv().SanjiDeliveries == nil then
+	getgenv().SanjiDeliveries = true
+end
 localPlayer.DevCameraOcclusionMode = Enum.DevCameraOcclusionMode.Invisicam
 
 if getconnections then
@@ -1188,6 +1213,224 @@ BuyCandy = function()
 	end
 end
 
+-- Force a fresh santa status fetch regardless of throttle.
+local function refreshSantaStatus()
+	local ok, status = pcall(function()
+		return remotes.ChristmasSanta:InvokeServer("Status")
+	end)
+	if ok and type(status) == "table" then
+		santaStatus = status
+		statusRefreshAt = tick()
+	end
+end
+
+-- Live reset countdown from the north pole server timer. Handles both
+-- timestamp and countdown formats that the server might return.
+local function getResetIn()
+	if not santaStatus or not santaStatus.Reset then
+		return math.huge
+	end
+	local reset = santaStatus.Reset
+	if type(reset) ~= "number" or reset <= 0 then
+		return math.huge
+	end
+	if reset > 1000000000 then
+		return reset - workspace:GetServerTimeNow()
+	end
+	return reset
+end
+
+-- Gift wave override: triggers when live timer hits <= 120s (2 min before
+-- reset). State machine: idle -> travel -> wait_reset -> collect -> idle.
+local function RunGiftWave()
+	if localPlayer.Character.Humanoid.Health <= 0 then
+		StopTween()
+		task.wait(1)
+		return
+	end
+
+	if giftWaveState == "idle" then
+		local resetIn = getResetIn()
+		if resetIn > 0 and resetIn <= 120 then
+			giftWaveState = "travel"
+			giftWaveRound = santaStatus.Reset or 0
+			giftWaveStartTime = tick()
+			giftWaveCollectedCount = 0
+			postEmbed(
+				"🎁 Gift Wave Starting",
+				string.format(
+					"**Reset in:** %ds\n**User:** %s\n**Place ID:** %d",
+					math.floor(resetIn),
+					localPlayer.DisplayName,
+					game.PlaceId
+				),
+				0x00BFFF
+			)
+		else
+			Run()
+			return
+		end
+	end
+
+	if giftWaveState == "travel" then
+		statusText = "Heading to North Pole"
+		if InHouse() then
+			StopTween()
+			for _, desc in workspace.Map.ChristmasChimneyRooms:GetDescendants() do
+				if desc:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
+					pcall(fireproximityprompt, desc)
+				end
+			end
+			task.wait(0.5)
+			return
+		end
+		local distToSanta = localPlayer:DistanceFromCharacter(SANTA_POS)
+		if distToSanta > 2800 and sleighCooldownAt < tick() and type(getconnections) == "function" then
+			RideSleigh()
+			return
+		end
+		if localPlayer:DistanceFromCharacter(ISLAND_MIDDLE_POS) > 12 then
+			Tween(CFrame.new(ISLAND_MIDDLE_POS))
+			return
+		end
+		StopTween()
+		giftWaveState = "wait_reset"
+		return
+	end
+
+	if giftWaveState == "wait_reset" then
+		statusText = "Standing by for gift drop"
+		if tick() - statusRefreshAt > 3 then
+			refreshSantaStatus()
+		end
+		local currentReset = santaStatus.Reset or 0
+		local resetIn = getResetIn()
+		local fresh = false
+		if currentReset > 0 and currentReset ~= giftWaveRound then
+			fresh = true
+		elseif resetIn > 60 then
+			fresh = true
+		end
+		if fresh then
+			giftWaveState = "collect"
+			statusRefreshAt = 0
+			giftWaveStartTime = tick()
+			postEmbed(
+				"🎁 Gift Drop Started",
+				string.format(
+					"**User:** %s\n**Collecting nearby gifts now.**\n**Place ID:** %d",
+					localPlayer.DisplayName,
+					game.PlaceId
+				),
+				0x00BFFF
+			)
+		elseif tick() - giftWaveStartTime > 240 then
+			giftWaveState = "idle"
+		end
+		return
+	end
+
+	if giftWaveState == "collect" then
+		statusText = "Collecting gifts"
+		local box = GetGiftBox()
+		if not box then
+			giftWaveState = "idle"
+			postEmbed(
+				"🎁 Gift Wave Done",
+				string.format(
+					"**Boxes Collected:** %d\n**User:** %s\n**Place ID:** %d",
+					giftWaveCollectedCount,
+					localPlayer.DisplayName,
+					game.PlaceId
+				),
+				0x00BFFF
+			)
+			return
+		end
+
+		local boxBody = box:FindFirstChild("BoxBody", true)
+		local before = {
+			candy = GetItem("Candy"),
+			stock = GetItem("Christmas Stocking"),
+			orn = GetItem("Christmas Ornament"),
+		}
+
+		local triesUsed = 0
+		local success = false
+		if boxBody then
+			for attempt = 1, 3 do
+				triesUsed = attempt
+				if not boxBody.Parent or box:GetAttribute("GiftBoxState") ~= "Idle" then
+					success = true
+					break
+				end
+				StopTween()
+				Tween(CFrame.new(boxBody.Position + Vector3.new(0, 8, 0)))
+				if localPlayer:DistanceFromCharacter(boxBody.Position) < 12 then
+					local hitAt = tick()
+					while tick() - hitAt < 3 do
+						EquipTool("Melee")
+						Hit(boxBody, {})
+						task.wait(0.3)
+						if not boxBody.Parent or box:GetAttribute("GiftBoxState") ~= "Idle" then
+							success = true
+							break
+						end
+					end
+				else
+					task.wait(0.4)
+				end
+				if success then
+					break
+				end
+			end
+		end
+
+		task.wait(0.5)
+		local after = {
+			candy = GetItem("Candy"),
+			stock = GetItem("Christmas Stocking"),
+			orn = GetItem("Christmas Ornament"),
+		}
+		local stored = after.candy > before.candy
+			or after.stock > before.stock
+			or after.orn > before.orn
+		if not success and (stored or (boxBody and not boxBody.Parent) or box:GetAttribute("GiftBoxState") ~= "Idle") then
+			success = true
+		end
+
+		if success then
+			giftWaveCollectedCount += 1
+		end
+
+		postEmbed(
+			"🎁 Gift Picked",
+			string.format(
+				"**Stored:** %s\n**Candy:** +%d\n**Stockings:** +%d\n**Ornaments:** +%d\n**Tries:** %d\n**User:** %s\n**Place ID:** %d",
+				stored and "✅ Yes" or "❌ No",
+				after.candy - before.candy,
+				after.stock - before.stock,
+				after.orn - before.orn,
+				triesUsed,
+				localPlayer.DisplayName,
+				game.PlaceId
+			),
+			0x00BFFF
+		)
+
+		giftBoxCooldowns[box] = tick() + 120
+		return
+	end
+end
+
+local function giftWaveShouldRun()
+	if giftWaveState ~= "idle" then
+		return true
+	end
+	local resetIn = getResetIn()
+	return resetIn > 0 and resetIn <= 120
+end
+
 Run = function()
 	if localPlayer.Character.Humanoid.Health <= 0 then
 		StopTween()
@@ -1237,65 +1480,69 @@ Run = function()
 		return
 	end
 
-	if GetGifts() > 0 then
-		if not GetChimney() and localPlayer:DistanceFromCharacter(SANTA_POS) <= 300 then
-			if workspace:GetAttribute("ChristmasKrampusFight") == "Open" then
-				statusText = "Entering the portal"
-				Tween(CFrame.new(KRAMPUS_PORTAL_POS))
+	-- Delivery flow is gated by the toggle.
+	if getgenv().SanjiDeliveries then
+		if GetGifts() > 0 then
+			if not GetChimney() and localPlayer:DistanceFromCharacter(SANTA_POS) <= 300 then
+				if workspace:GetAttribute("ChristmasKrampusFight") == "Open" then
+					statusText = "Entering the portal"
+					Tween(CFrame.new(KRAMPUS_PORTAL_POS))
+					return
+				end
+				if
+					tradeCooldownAt < tick()
+					and GetItem("Christmas Stocking") >= 10
+					and GetItem("Christmas Ornament") >= 30
+					and not workspace:GetAttribute("ChristmasKrampusFight")
+				then
+					Trade(ELF_POS, "ChristmasTreeElf", "Summon")
+					return
+				end
+				if tradeCooldownAt < tick() and santaStatus.Round and GetItem("Christmas Stocking") >= 20 then
+					Trade(SANTA_POS, "ChristmasSanta", "Restock")
+					return
+				end
+				local giftBox = GetGiftBox()
+				if giftBox then
+					BreakBox(giftBox)
+				else
+					statusText = "Waiting for gifts"
+					Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
+				end
 				return
 			end
-			if
-				tradeCooldownAt < tick()
-				and GetItem("Christmas Stocking") >= 10
-				and GetItem("Christmas Ornament") >= 30
-				and not workspace:GetAttribute("ChristmasKrampusFight")
-			then
-				Trade(ELF_POS, "ChristmasTreeElf", "Summon")
-				return
-			end
-			if tradeCooldownAt < tick() and santaStatus.Round and GetItem("Christmas Stocking") >= 20 then
-				Trade(SANTA_POS, "ChristmasSanta", "Restock")
-				return
-			end
-			local giftBox = GetGiftBox()
-			if giftBox then
-				BreakBox(giftBox)
-			else
-				statusText = "Waiting for gifts"
-				Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
-			end
+			EnterChimney()
 			return
 		end
-		EnterChimney()
-		return
+
+		if workspace:GetAttribute("ChristmasKrampusFight") == "Open" then
+			statusText = "Entering the portal"
+			Tween(CFrame.new(KRAMPUS_PORTAL_POS))
+			return
+		end
+
+		if
+			tradeCooldownAt < tick()
+			and GetItem("Christmas Stocking") >= 10
+			and GetItem("Christmas Ornament") >= 30
+			and not workspace:GetAttribute("ChristmasKrampusFight")
+		then
+			Trade(ELF_POS, "ChristmasTreeElf", "Summon")
+			return
+		end
+
+		if tradeCooldownAt < tick() and santaStatus.Round and GetItem("Christmas Stocking") >= 20 then
+			Trade(SANTA_POS, "ChristmasSanta", "Restock")
+			return
+		end
 	end
 
-	if workspace:GetAttribute("ChristmasKrampusFight") == "Open" then
-		statusText = "Entering the portal"
-		Tween(CFrame.new(KRAMPUS_PORTAL_POS))
-		return
-	end
-
-	if
-		tradeCooldownAt < tick()
-		and GetItem("Christmas Stocking") >= 10
-		and GetItem("Christmas Ornament") >= 30
-		and not workspace:GetAttribute("ChristmasKrampusFight")
-	then
-		Trade(ELF_POS, "ChristmasTreeElf", "Summon")
-		return
-	end
-
-	if tradeCooldownAt < tick() and santaStatus.Round and GetItem("Christmas Stocking") >= 20 then
-		Trade(SANTA_POS, "ChristmasSanta", "Restock")
-		return
-	end
-
+	-- Box opening (always active).
 	local giftBox = GetGiftBox()
 	if giftBox then
 		BreakBox(giftBox)
 	else
-		statusText = "Waiting for gifts"
+		statusText = "Waiting"
 		Tween(CFrame.new(SANTA_POS + Vector3.new(0, 60, 0)))
 	end
 end
@@ -1312,7 +1559,7 @@ local RED_COLOR = Color3.new(0.94117647409439087, 0.20784313976764679, 0.2470588
 local GREEN_COLOR = Color3.new(0.24313725531101227, 0.81176471710205078, 0.45490196347236633)
 local WHITE_COLOR = Color3.new(1, 1, 1)
 
-local saveFile = "NightZ/noel_" .. localPlayer.Name .. ".json"
+local saveFile = "SanjiZ/noel_" .. localPlayer.Name .. ".json"
 local saveData = { Fold = 1 }
 local krampusReqRows = {}
 local snowBars = {}
@@ -1322,10 +1569,10 @@ local targetStatusWidth = nil
 local curStatusWidth = nil
 local statusWidthVel = Vector2.zero
 
-pcall(makefolder, "NightZ")
+pcall(makefolder, "SanjiZ")
 
--- Download main pill logo (Redbubble URL). Only this logo is replaced; every
--- other icon in the UI keeps the original NightHub asset.
+-- Main pill logo (Redbubble URL). Only this logo is replaced; every other
+-- icon keeps the original NightHub asset.
 local N_LOGO_URL = "https://ih1.redbubble.net/image.5157628795.8907/st,small,507x507-pad,600x600,f8f8f8.u6.jpg"
 local N_LOGO_ASSET = "rbxassetid://93076575693709"
 pcall(function()
@@ -1344,9 +1591,9 @@ pcall(function()
 	local resp = req({ Url = N_LOGO_URL, Method = "GET" })
 	if resp and resp.Body and #resp.Body > 0 then
 		if type(writefile) == "function" then
-			writefile("NightZ/nlogo.jpg", resp.Body)
+			writefile("SanjiZ/nlogo.jpg", resp.Body)
 			if type(getcustomasset) == "function" then
-				N_LOGO_ASSET = getcustomasset("NightZ/nlogo.jpg")
+				N_LOGO_ASSET = getcustomasset("SanjiZ/nlogo.jpg")
 			end
 		end
 	end
@@ -1389,7 +1636,7 @@ local function makeLabel(props)
 end
 
 local ScreenGui = makeInstance("ScreenGui", {
-	Name = "Kaitun",
+	Name = "Sanji",
 	ResetOnSpawn = false,
 	IgnoreGuiInset = true,
 	DisplayOrder = 500,
@@ -1403,11 +1650,11 @@ pcall(function()
 		'\137PNG\r\n\26\n\0\0\0\rIHDR\0\0\1\0\0\0\0\24\8\4\0\0\0\191\137\235\175\0\0\4\162IDATx\218\237\153\237oSe\24\198\127\207i7\152@;\198hge\11\186\14\166\155\1750Q3\194B@\130Y\178\144\152\8\159\240\131\159\140\225\0312A\18QLf\"\1601\145l\26\152\129\128\26M\28\134\18907q\27\141\27(t0H{\30?\156\231\188\180=\237\206\182\179\178v\189\151,9==\231\244<\247u_\215}_\143\144\172\201\16\0084\0tt\151\243\1\4\0\18\157\178^"!\215Z\2265DV\210\5\146M\4\213\209<\15\179\174\209\208\208\145\229\t\132\181\3\0A\0IZ\29m\160\1378;y\158\22\162H6S\173\206$\153\2271\1273\2018\227\0123\194\191\234L0\15[T\0\176\234CC\168\212\215\208\193!:\137\211\160$`\161\248\135\171\\\224\7\174#\21\131\148\149(\148;\0\236\132E9\192;\188\197v\235\\Z\165T\128R|C\245\141\255\210\18\12\227\248w\2508\195\207\229\198\5\229\12\0\129\166\234~\15\31p\132-*\149i\213\0\nOw1\218@\179C\248\158\147|\197\3\197*e\192\5\229\n\0\r\141\20\16\164\135\15\217\175*\30\171\247_lH$\186\130\193\159\156\2304\195\138\11\210\165\r\130r\4\128\169\248\181\188\203\t^TU\172y\172\248\194\145\6\2\192<\223\241)_\243X\29/\143\11L\25\18\174\192\147\1500U\0\224\129\244%:\208\206\251\188\1996\149\154\128\175O\209-.\24\228\20\1593\173\156\131\197\192@\168?\187\23Y\24\212B=A\1502\0\132\245\242~c\221$}\232\228\4=T\131\165\246\254\135\1\179\0p\135s\2442@\210\2253\144\245.\194Q\231n)\223D\152:"\196\136PO\20H2\131\224!CL0\197\1405\190\154&\149o\6U1\0`/\138\238\t\235\154\5\7\233\249\238\198\146Vq\152\1438\8@\202r\243V.l.\248\139\139\156\231\n\147\30\175\12\16\227Y\26\216M\1488\205\132\168\201\251\221\251$\152b\146\t\198\185\196\136\130\185\31\210\179\194\0000R\153\202\250\172\142F\182\179\131\26$\245l\4n3C\130)\18\220\225\30s.\150\172t\140gN\30qB\170\141#\28\165\205W\197\247\198\5i\245\166\144d\136?\24a\140[$H3\11\192zB@\21\17\234\168\'J#/S\20339)w\27-E\150|\233\1402\1965\250\248\149G~\140\164+\1\128l\1875\194s\180\210\202\14"l%Bm\222+\231\248\143a\198\24\228:\183\25\2011e\221b+mtr\1447\169Z\17\197\247\206\5\217\201Js\15\128j6 ]\0\169;\220\134BC\169\147\r\131\214\1677\25\224,}\204)\152,q\26\241\27\0\1\213)\3lc\31{\217E\11a\151\201\218\157/\156q\139\187\220\224\6\211$\152%\1\204\171%\221B\144\6^\2255Z\137\179Y}?\229r\143\226\134T\189\1\174\191\196n\224D\158>\200\219\19$\210\146\183\t\190\228\11eO\5\172\167?\1\0\24\187k)e\183\190N\23{\217\195F\7M\22j\0\157.\156\1\142\220\5\148\8\30\241\0\128PF\173\25\213W<\210\247\154\170\220\246\215o\2061Wi\128\2078Kb)V\181\31\0\176\251oA\'\1998l\217\173i\1645\192,\229\21Q\136\22.\221\188!1\171/\241\197\151\30C\22f9\207\199\\Yl_\176<\0\216x\171\226Uz\232\230\165\12\187U\148PE\149r\152\246\20\244\243\t\231Hz\183\170\151\n\0c\143\220@\217n\142\210\205\206\156\158\184\18\197\149\28]\129`\140S\156aTq\129\204\240\16\150\r\0\163\174\205\209.\198!\142\179o\2134a\149\176\173\234~N\242-\243jF\200+\t^\1 \148\205j\162\169\157\3t\211A\168\146\250U\220\23\140\242\r\189\\\6\139\rrD\161\16\0\236a\197N|\136\14\222f?\187,\31\155\'2wWbaA0\27\231\203\244\210\199\160\195Zs\236(\152\0\16\25\251R\182\219m\198zZ\232\162\1397\136Y\132\191\214;\240\210\224\2\211K\253\133~.\240\19\24736\206d!\6X\199\2114\211L\1566\218i\202\152?E%\245%(\t0\205U.r\137Qe\169Y\12\16\166\6I\15201\234h\160\145(/\208\196S\142\27\165\2428\\\149(\rI\144\142\236M0\2005~\228\183\255\1Hp\160#\147\182\214+\0\0\0\0IEND\174B`\130',
 	}
 	for i, bytes in snowPngs do
-		writefile("NightZ/snow" .. i .. ".png", bytes)
+		writefile("SanjiZ/snow" .. i .. ".png", bytes)
 		snowBars[i] = makeInstance("ImageLabel", {
 			Parent = ScreenGui,
 			BackgroundTransparency = 1,
-			Image = getcustomasset("NightZ/snow" .. i .. ".png"),
+			Image = getcustomasset("SanjiZ/snow" .. i .. ".png"),
 			AnchorPoint = Vector2.new(0, 1),
 			Size = UDim2.fromOffset(i == 1 and 92 or 128, 0),
 		})
@@ -1421,13 +1668,68 @@ local mainPill = makeInstance("TextButton", {
 	ClipsDescendants = true,
 	AnchorPoint = Vector2.new(0.5, 0),
 	Position = UDim2.new(0.5, 0, 0, 14),
-	BackgroundColor3 = Color3.new(0.058823529630899429, 0.050980392843484879, 0.054901961237192154),
-	BackgroundTransparency = 0.1,
+	BackgroundColor3 = Color3.fromRGB(24, 8, 4),
+	BackgroundTransparency = 0.05,
 })
 makeInstance("UICorner", { Parent = mainPill, CornerRadius = UDim.new(0, 20) })
-makeInstance("UIStroke", { Parent = mainPill, Color = WHITE_COLOR, Transparency = 0.91 })
 
--- Main pill top-left logo (only logo changed from NightHub default).
+-- Orange fire layer inside the pill. Inset 3px so border strokes render
+-- around it. Animated UIGradient rotation + pulsing transparency.
+local fireLayer = makeInstance("Frame", {
+	Parent = mainPill,
+	BackgroundColor3 = WHITE_COLOR,
+	BackgroundTransparency = 0.55,
+	BorderSizePixel = 0,
+	Position = UDim2.fromOffset(3, 3),
+	Size = UDim2.new(1, -6, 1, -6),
+	ZIndex = 0,
+})
+makeInstance("UICorner", { Parent = fireLayer, CornerRadius = UDim.new(0, 17) })
+local fireLayerGrad = makeInstance("UIGradient", {
+	Parent = fireLayer,
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(180, 40, 0)),
+		ColorSequenceKeypoint.new(0.25, Color3.fromRGB(255, 100, 10)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 180, 40)),
+		ColorSequenceKeypoint.new(0.75, Color3.fromRGB(255, 100, 10)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(180, 40, 0)),
+	}),
+})
+
+-- Blue flame border. Double stroke with rotating gradients + pulsing.
+local fireStrokeOuter = makeInstance("UIStroke", {
+	Parent = mainPill,
+	Color = Color3.fromRGB(0, 80, 255),
+	Transparency = 0.4,
+	Thickness = 4,
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+})
+local fireGradOuter = makeInstance("UIGradient", {
+	Parent = fireStrokeOuter,
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 40, 180)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(120, 210, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(0, 40, 180)),
+	}),
+})
+local fireStrokeInner = makeInstance("UIStroke", {
+	Parent = mainPill,
+	Color = Color3.fromRGB(140, 220, 255),
+	Transparency = 0.45,
+	Thickness = 1.5,
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+})
+
+local fireT = 0
+RunService.Heartbeat:Connect(function(dt)
+	fireT += dt
+	fireLayerGrad.Rotation = (fireT * 35) % 360
+	fireLayer.BackgroundTransparency = 0.5 + math.sin(fireT * 2.4) * 0.12
+	fireGradOuter.Rotation = (fireT * 65) % 360
+	fireStrokeOuter.Transparency = 0.35 + math.sin(fireT * 3) * 0.15
+	fireStrokeInner.Transparency = 0.4 + math.sin(fireT * 4.2 + 1) * 0.12
+end)
+
 makeInstance("ImageLabel", {
 	Parent = mainPill,
 	BackgroundTransparency = 1,
@@ -1441,21 +1743,21 @@ local contentGroup = makeInstance("CanvasGroup", {
 	BackgroundTransparency = 1,
 	AnchorPoint = Vector2.new(0.5, 0),
 	Position = UDim2.new(0.5, 0, 0, 0),
-	Size = UDim2.new(0, 360, 0, 218),
+	Size = UDim2.new(0, 360, 0, 256),
 })
 
 local brandLabel = makeLabel({
 	Parent = mainPill,
-	Text = "Night Z",
+	Text = "Sanji 🔥",
 	Font = Enum.Font.BuilderSansBold,
 	Position = UDim2.new(0, 40, 0, 12),
-	Size = UDim2.new(0, 44, 0, 16),
+	Size = UDim2.new(0, 60, 0, 16),
 })
 
 local seasonLabel = makeLabel({
 	Parent = mainPill,
 	Text = "Christmas",
-	Position = UDim2.new(0, 86, 0, 12),
+	Position = UDim2.new(0, 102, 0, 12),
 	Size = UDim2.new(0, 70, 0, 16),
 })
 
@@ -1605,6 +1907,49 @@ do
 	}
 end
 
+-- Auto Christmas Deliveries toggle. Smooth slide + colour tween.
+local deliveriesLabel = makeLabel({
+	Parent = contentGroup,
+	Text = "Auto Christmas Deliveries",
+	TextSize = 14,
+	Position = UDim2.fromOffset(16, 224),
+	Size = UDim2.new(0, 250, 0, 20),
+})
+
+local deliveriesToggle = makeInstance("TextButton", {
+	Parent = contentGroup,
+	Text = "",
+	AutoButtonColor = false,
+	BackgroundColor3 = getgenv().SanjiDeliveries and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(60, 60, 65),
+	Position = UDim2.new(0, 300, 0, 222),
+	Size = UDim2.fromOffset(44, 24),
+	BorderSizePixel = 0,
+})
+makeInstance("UICorner", { Parent = deliveriesToggle, CornerRadius = UDim.new(1, 0) })
+
+local deliveriesKnob = makeInstance("Frame", {
+	Parent = deliveriesToggle,
+	BackgroundColor3 = WHITE_COLOR,
+	AnchorPoint = Vector2.new(0, 0.5),
+	Position = UDim2.new(0, getgenv().SanjiDeliveries and 22 or 2, 0.5, 0),
+	Size = UDim2.fromOffset(20, 20),
+	BorderSizePixel = 0,
+})
+makeInstance("UICorner", { Parent = deliveriesKnob, CornerRadius = UDim.new(1, 0) })
+
+local TOGGLE_TWEEN = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+deliveriesToggle.Activated:Connect(function()
+	local on = not getgenv().SanjiDeliveries
+	getgenv().SanjiDeliveries = on
+	TweenService:Create(deliveriesToggle, TOGGLE_TWEEN, {
+		BackgroundColor3 = on and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(60, 60, 65),
+	}):Play()
+	TweenService:Create(deliveriesKnob, TOGGLE_TWEEN, {
+		Position = on and UDim2.new(0, 22, 0.5, 0) or UDim2.new(0, 2, 0.5, 0),
+	}):Play()
+end)
+
 local function createIconButton(xOffset, iconAsset, onActivated)
 	local btn = makeInstance("TextButton", {
 		Parent = mainPill,
@@ -1685,7 +2030,7 @@ Draw = function()
 	local pillWidth = math.round(Mix(360, rightOffset + (48 + GetWidth(candyValueLabel.Text) * 1.21) * 0.5 + 40) / 2)
 		* 2
 
-	mainPill.Size = UDim2.fromOffset(pillWidth, math.round(Mix(218, 40)))
+	mainPill.Size = UDim2.fromOffset(pillWidth, math.round(Mix(256, 40)))
 	statusClip.Size = UDim2.fromOffset(curStatusWidth.X + 2, 24)
 	statusClip.Position = UDim2.fromOffset(Mix(16, 40, fold * 2), Mix(35 + 14 * (1 - titleScale), 12))
 	statusClipScale.Scale = Mix(titleScale, 0.65)
@@ -1794,6 +2139,71 @@ GetCount = function()
 	return count .. " left"
 end
 
+-- Item delta detection for webhooks. Deltas accumulate and flush every ~15s
+-- per item type to prevent spam.
+local DELTA_ITEMS = {
+	{ key = "Candy", display = "Candy", color = 0xFF69B4, emoji = "🍬" },
+	{ key = "Christmas Stocking", display = "Stockings", color = 0xFF3333, emoji = "🧦" },
+	{ key = "Christmas Ornament", display = "Ornaments", color = 0xA020F0, emoji = "🎄" },
+}
+
+local function checkKrampusReady()
+	if krampusPinged then
+		return
+	end
+	local stock = GetItem("Christmas Stocking")
+	local orn = GetItem("Christmas Ornament")
+	if stock >= 10 and orn >= 30 then
+		krampusPinged = true
+		postEmbed(
+			"🎄 Krampus Materials Ready",
+			string.format(
+				"**Stockings:** %d / 10\n**Ornaments:** %d / 30\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
+				stock,
+				orn,
+				localPlayer.DisplayName,
+				game.PlaceId,
+				safeIdentifyExecutor()
+			),
+			0xFFD700,
+			KRAMPUS_PING_ID
+		)
+	end
+end
+
+local function checkItemDeltas()
+	local now = tick()
+	for _, item in DELTA_ITEMS do
+		local cur = GetItem(item.key)
+		local prev = itemBaselines[item.key]
+		if prev and cur > prev then
+			pendingDeltas[item.key] = (pendingDeltas[item.key] or 0) + (cur - prev)
+		end
+		itemBaselines[item.key] = cur
+	end
+	for _, item in DELTA_ITEMS do
+		local pending = pendingDeltas[item.key] or 0
+		if pending > 0 and (now - (lastItemLogAt[item.key] or 0)) > 15 then
+			lastItemLogAt[item.key] = now
+			pendingDeltas[item.key] = 0
+			postEmbed(
+				string.format("%s %s Gained", item.emoji, item.display),
+				string.format(
+					"**Gained:** +%d\n**Total:** %s\n**User:** %s (@%s)\n**Place ID:** %d\n**Executor:** %s",
+					pending,
+					Comma(GetItem(item.key)),
+					localPlayer.DisplayName,
+					localPlayer.Name,
+					game.PlaceId,
+					safeIdentifyExecutor()
+				),
+				item.color
+			)
+		end
+	end
+	checkKrampusReady()
+end
+
 ShowStatus = function()
 	GetGifts()
 	local active = getgenv().Kaitun
@@ -1802,7 +2212,7 @@ ShowStatus = function()
 	local titleText = if active and statusText then statusText else "Paused"
 	local countText = if active and GetCount() then GetCount() else ""
 	local portalOpen = workspace:GetAttribute("ChristmasKrampusFight") == "Open"
-	local resetIn = (santaStatus.Reset or 0) - workspace:GetServerTimeNow()
+	local resetIn = getResetIn()
 
 	saveData.Got = (saveData.Got or 0) + math.max(candy - (saveData.Candy or candy), 0)
 	saveData.Candy = candy
@@ -1822,9 +2232,18 @@ ShowStatus = function()
 		then (if InHouse() then roomKind .. " house" else GetPlace())
 		else "Press play to continue"
 	locationLabel.Text = locText or "Press play to continue"
-	resetTimerLabel.Text = if resetIn > 0
-		then string.format("New gifts in %d:%02d", resetIn // 60, resetIn % 60)
-		else ""
+
+	if resetIn > 0 and resetIn < 100000 then
+		local sec = math.floor(resetIn)
+		if sec >= 3600 then
+			resetTimerLabel.Text = string.format("New gifts in %d:%02d:%02d", sec // 3600, (sec % 3600) // 60, sec % 60)
+		else
+			resetTimerLabel.Text = string.format("New gifts in %02d:%02d", sec // 60, sec % 60)
+		end
+	else
+		resetTimerLabel.Text = ""
+	end
+
 	gainedCandyLabel.Text = if saveData.Got > 0 then ("+%* this run"):format(Comma(saveData.Got)) else ""
 	elapsedLabel.Text = if elapsed >= 3600
 		then string.format("%dh %dm", elapsed // 3600, elapsed // 60 % 60)
@@ -1859,6 +2278,8 @@ ShowStatus = function()
 	pauseBars.Visible = active
 	saveData.At = os.time()
 	writefile(saveFile, HttpService2:JSONEncode(saveData))
+
+	pcall(checkItemDeltas)
 end
 
 targetStatusWidth = Vector2.new(GetWidth("Starting"), 0)
@@ -1946,11 +2367,17 @@ if not getgenv().LagFixed then
 	pcall(ReduceLag)
 end
 
+-- Main loop. Gift wave override runs first; normal flow otherwise.
 while task.wait() and getgenv().KaitunId == runId do
 	if getgenv().Kaitun then
 		pcall(sethiddenproperty, localPlayer, "MaxSimulationRadius", 5000)
 		pcall(sethiddenproperty, localPlayer, "SimulationRadius", 5000)
-		local ok, err = pcall(Run)
+		local ok, err
+		if giftWaveShouldRun() then
+			ok, err = pcall(RunGiftWave)
+		else
+			ok, err = pcall(Run)
+		end
 		if not ok then
 			warn(err)
 			logError("Run", err)
