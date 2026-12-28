@@ -15,15 +15,25 @@ local GIFT_EVENT_INTERVAL = 2 * 3600
 local BORDER_IMAGE_URL = "https://img.magnific.com/free-vector/blue-rectangle-fire-frame_53876-100454.jpg"
 local BG_IMAGE_URL = "https://www.shutterstock.com/shutterstock/videos/4256152455/thumb/3.jpg?ip=x480"
 
--- Festive gacha runs at minute 33 of every hour (IST).
-local GACHA_MINUTE = 33
 local FESTIVE_SPIN_COST = 250
+local FESTIVE_GACHA_NAME = "FestiveGacha"
+local FESTIVE_GACHA_BOX_NAME = "Blox Fruit Gacha"
+local FESTIVE_GACHA_MIN_POLL = 30
 local FESTIVE_GACHA_NPC_NAMES = {
-	"FestiveGacha", "GachaNPC", "ChristmasGacha", "NoelGacha", "XmasGacha", "Zioles", "Gacha",
+	"Blox Fruit Gacha", "Zioles", "Fruit Dealer", "Advanced Fruit Dealer",
+	"FestiveGacha", "GachaNPC", "ChristmasGacha", "NoelGacha", "XmasGacha", "Gacha",
 }
-local FESTIVE_GACHA_BOX_CANDIDATES = {
-	"FestiveGacha", "ChristmasGacha", "NoelGacha", "XmasGacha",
-}
+
+local SEP = "━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+-- ============================================================================
+-- Embed helpers
+-- ============================================================================
+local function istNowString()
+	local t = os.time() + IST_OFFSET
+	local s = t % 86400
+	return string.format("%02d:%02d:%02d IST", math.floor(s / 3600), math.floor((s % 3600) / 60), s % 60)
+end
 
 local function postEmbed(title, description, color, pingId)
 	pcall(function()
@@ -38,7 +48,7 @@ local function postEmbed(title, description, color, pingId)
 				title = title,
 				description = description,
 				color = color or 0x0096FF,
-				footer = { text = "Sanji Hub 🔥" },
+				footer = { text = "Sanji Hub 🔥  •  " .. istNowString() },
 			}},
 		}
 		if pingId then
@@ -54,15 +64,6 @@ local function postEmbed(title, description, color, pingId)
 	end)
 end
 
-local function istNowString()
-	local t = os.time() + IST_OFFSET
-	local s = t % 86400
-	return string.format("%02d:%02d:%02d IST", math.floor(s / 3600), math.floor((s % 3600) / 60), s % 60)
-end
-
-local lastErrorTime = {}
-local ERROR_COOLDOWN = 30
-
 local function safeIdentifyExecutor()
 	if type(identifyexecutor) == "function" then
 		local ok, name = pcall(identifyexecutor)
@@ -75,20 +76,71 @@ local function safeIdentifyExecutor()
 	return "Unknown"
 end
 
+local function userBlock()
+	local plr = game:GetService("Players").LocalPlayer
+	if not plr then return "**👤 User:** `N/A`" end
+	return string.format(
+		"**👤 User:** %s (@%s)\n**🆔 User ID:** `%d`\n**🎮 Place ID:** `%d`\n**⚙️ Executor:** `%s`\n**🕐 Time:** `%s`",
+		plr.DisplayName, plr.Name, plr.UserId, game.PlaceId, safeIdentifyExecutor(), istNowString()
+	)
+end
+
+local function buildExecutionEmbed(featureList)
+	local supported, missing = {}, {}
+	for _, name in ipairs(featureList) do
+		local ok, val = pcall(function()
+			if type(getgenv) == "function" then
+				local env = getgenv()
+				if env then return rawget(env, name) end
+			end
+		end)
+		if ok and val ~= nil then table.insert(supported, name)
+		else
+			ok, val = pcall(function()
+				if type(getfenv) == "function" then
+					local env = getfenv()
+					if env then return rawget(env, name) end
+				end
+			end)
+			if ok and val ~= nil then table.insert(supported, name)
+			else
+				ok, val = pcall(function() return _G[name] end)
+				if ok and val ~= nil then table.insert(supported, name)
+				else table.insert(missing, name) end
+			end
+		end
+	end
+	local missingText = "*None — all features supported ✅*"
+	if #missing > 0 then
+		local joined = "`" .. table.concat(missing, "`, `") .. "`"
+		if #joined > 900 then joined = string.sub(joined, 1, 880) .. "` ... *(truncated)*" end
+		missingText = joined
+	end
+	return table.concat({
+		userBlock(), "", SEP,
+		"**📊 Feature Support**",
+		string.format("• Supported: `%d / %d`", #supported, #featureList),
+		string.format("• Missing: `%d`", #missing), "",
+		"**❌ Missing Executor Features:**", missingText,
+	}, "\n")
+end
+
+local lastErrorTime = {}
+local ERROR_COOLDOWN = 30
+
 local function logError(source, err)
 	local now = tick()
 	if lastErrorTime[source] and now - lastErrorTime[source] < ERROR_COOLDOWN then return end
 	lastErrorTime[source] = now
 	pcall(function()
-		local plr = game:GetService("Players").LocalPlayer
-		local info = "N/A"
-		if plr then info = string.format("%s (@%s) | ID: %d", plr.DisplayName, plr.Name, plr.UserId) end
 		postEmbed(
 			"⚠️ Sanji Hub Error",
-			string.format(
-				"**Source:** %s\n**Error:** `%s`\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
-				source, tostring(err), info, game.PlaceId, safeIdentifyExecutor()
-			),
+			table.concat({
+				userBlock(), "", SEP,
+				"**💥 Error Details**",
+				string.format("• Source: `%s`", source),
+				string.format("• Message: `%s`", tostring(err)),
+			}, "\n"),
 			0xFF3333
 		)
 	end)
@@ -99,9 +151,7 @@ local function downloadToFile(url, path)
 		return false, "No HTTP request function available"
 	end
 	local req = type(request) == "function" and request or getgenv().request
-	if type(writefile) ~= "function" then
-		return false, "No writefile function available"
-	end
+	if type(writefile) ~= "function" then return false, "No writefile function available" end
 	local ok, resp = pcall(req, { Url = url, Method = "GET" })
 	if not ok then return false, "Request failed: " .. tostring(resp) end
 	if not resp or not resp.Body or #resp.Body == 0 then return false, "Empty response body" end
@@ -112,15 +162,14 @@ end
 
 local function reportBorderAsset(success, detail)
 	pcall(function()
-		local plr = game:GetService("Players").LocalPlayer
-		local info = plr and string.format("%s (@%s)", plr.DisplayName, plr.Name) or "N/A"
 		postEmbed(
 			success and "🖼️ Border Asset Loaded" or "🖼️ Border Asset Failed",
-			string.format(
-				"**Status:** %s\n**Detail:** `%s`\n**URL:** `%s`\n**User:** %s\n**Place ID:** %d",
-				success and "✅ Success" or "❌ Failed",
-				detail, BORDER_IMAGE_URL, info, game.PlaceId
-			),
+			table.concat({
+				userBlock(), "", SEP,
+				string.format("**📥 Status:** %s", success and "✅ Loaded" or "❌ Failed"),
+				string.format("**🔗 URL:** `%s`", BORDER_IMAGE_URL),
+				string.format("**📝 Detail:** `%s`", detail),
+			}, "\n"),
 			success and 0x00C853 or 0xFF3333
 		)
 	end)
@@ -128,15 +177,15 @@ end
 
 local function reportBgAsset(success, detail, reason)
 	pcall(function()
-		local plr = game:GetService("Players").LocalPlayer
-		local info = plr and string.format("%s (@%s)", plr.DisplayName, plr.Name) or "N/A"
 		postEmbed(
 			success and "🖼️ Background Image Loaded" or "🖼️ Background Image Failed",
-			string.format(
-				"**Status:** %s\n**Detail:** `%s`\n**Reason:** `%s`\n**URL:** `%s`\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
-				success and "✅ Success" or "❌ Failed",
-				detail, reason or "N/A", BG_IMAGE_URL, info, game.PlaceId, safeIdentifyExecutor()
-			),
+			table.concat({
+				userBlock(), "", SEP,
+				string.format("**📥 Status:** %s", success and "✅ Loaded + Animated" or "❌ Failed"),
+				string.format("**🔗 URL:** `%s`", BG_IMAGE_URL),
+				string.format("**📝 Detail:** `%s`", detail),
+				string.format("**💡 Reason:** `%s`", reason or "N/A"),
+			}, "\n"),
 			success and 0x00C853 or 0xFFAA00
 		)
 	end)
@@ -165,50 +214,9 @@ local EXEC_FEATURES = {
 	"base64encode", "base64decode",
 }
 
-local function checkFeature(name)
-	local ok, val = pcall(function()
-		if type(getgenv) == "function" then
-			local env = getgenv()
-			if env then return rawget(env, name) end
-		end
-	end)
-	if ok and val ~= nil then return true end
-	ok, val = pcall(function()
-		if type(getfenv) == "function" then
-			local env = getfenv()
-			if env then return rawget(env, name) end
-		end
-	end)
-	if ok and val ~= nil then return true end
-	ok, val = pcall(function() return _G[name] end)
-	return ok and val ~= nil
-end
-
 local function reportExecution()
 	pcall(function()
-		local plr = game:GetService("Players").LocalPlayer
-		if not plr then return end
-		local supported, missing = {}, {}
-		for _, name in EXEC_FEATURES do
-			if checkFeature(name) then table.insert(supported, name) else table.insert(missing, name) end
-		end
-		local lines = {
-			string.format("**👤 User:** %s (@%s)", plr.DisplayName, plr.Name),
-			string.format("**🆔 User ID:** %d", plr.UserId),
-			string.format("**⚙️ Executor:** %s", safeIdentifyExecutor()),
-			string.format("**🎮 Place ID:** %d", game.PlaceId),
-			string.format("**📊 Features:** %d / %d supported", #supported, #EXEC_FEATURES),
-			"",
-			"**Missing Features:**",
-		}
-		if #missing > 0 then
-			local joined = "`" .. table.concat(missing, "`, `") .. "`"
-			if #joined > 900 then joined = string.sub(joined, 1, 880) .. "` ... (truncated)" end
-			lines[#lines + 1] = joined
-		else
-			lines[#lines + 1] = "*All features supported ✅*"
-		end
-		postEmbed("🚀 Sanji Hub Executed", table.concat(lines, "\n"), 0x00FF88)
+		postEmbed("🚀 Sanji Hub Executed", buildExecutionEmbed(EXEC_FEATURES), 0x00FF88)
 	end)
 end
 
@@ -253,10 +261,11 @@ local function reportFail(reason)
 	pcall(function()
 		postEmbed(
 			"⚠️ Sanji Hub Anti-Tamper",
-			string.format(
-				"**Reason:** `%s`\n**Executor:** `%s`\n**SID:** `%s`",
-				reason, safeIdentifyExecutor(), tostring(getgenv and getgenv() and getgenv()._684670540f55)
-			),
+			table.concat({
+				userBlock(), "", SEP,
+				string.format("**🚨 Reason Code:** `%s`", reason),
+				string.format("**🆔 SID:** `%s`", tostring(getgenv and getgenv() and getgenv()._684670540f55)),
+			}, "\n"),
 			0xFF3333
 		)
 	end)
@@ -284,8 +293,7 @@ task.spawn(function()
 			and probeFunctionIntegrity(HttpService.JSONDecode)
 			and probeFunctionIntegrity(loadstring)
 			and probeFunctionIntegrity(game.HttpGet)
-		) then
-			failCode = "R04" break
+		) then failCode = "R04" break
 		end
 	end
 	if failCode then reportFail(failCode) end
@@ -339,6 +347,20 @@ local mouseModule = require(ReplicatedStorage.Mouse)
 local currentSea = require(ReplicatedStorage.Util.Realm).getCurrentSeaAsync()
 local christmasEvent = remotes:WaitForChild("ChristmasEvent")
 
+-- Axiom configs
+local giftConfig = nil
+pcall(function() giftConfig = require(localPlayer.PlayerScripts.ChristmasLocal.GiftBoxConfig) end)
+local presentStage = nil
+pcall(function() presentStage = require(localPlayer.PlayerScripts.ChristmasLocal.PresentCountdown.Stage) end)
+
+local BOX_MODEL = (giftConfig and giftConfig.MODEL) or "GiftBox"
+local BOX_CORE = (giftConfig and giftConfig.CORE) or "BoxBody"
+local ATTR_STATE = (giftConfig and giftConfig.ATTRIBUTES and giftConfig.ATTRIBUTES.State) or "GiftBoxState"
+local ATTR_HITS = (giftConfig and giftConfig.ATTRIBUTES and giftConfig.ATTRIBUTES.Hits) or "Hits"
+local STATE_IDLE = (giftConfig and giftConfig.STATES and giftConfig.STATES.Idle) or "Idle"
+local STATE_BROKEN = (giftConfig and giftConfig.STATES and giftConfig.STATES.Broken) or "Broken"
+local MOB_TAG = (giftConfig and giftConfig.MOB_TAG) or "ChristmasGiftMob"
+
 local SANTA_POS = Vector3.new(-1042, 22, -14511)
 local ELF_POS = Vector3.new(-1311, 32, -14694)
 local KRAMPUS_PORTAL_POS = Vector3.new(-1284, 42, -14689)
@@ -352,15 +374,22 @@ local statusRefreshAt, roomDeadline, smashCooldownAt, tradeCooldownAt, sleighCoo
 local statusText, roomKind = "Starting", "Gift"
 
 local giftWaveState = "idle"
-local giftWaveWaitStart = 0
-local giftWaveDoneAt = 0
+local giftWaveStart = 0
+local giftWaveDropAt = 0
+local giftWaveBaseline = nil
+local giftWaveEventTools = {}
+local seenEventTools = setmetatable({}, {__mode = "k"})
+local giftWavePicked = false
 
+-- Festive gacha: GachaClient-polled state machine
 local festiveGachaState = "idle"
 local festiveGachaAttemptAt = 0
-local gachaLastTriggerHour = -1
+local festiveGachaPollAt = 0
+local lastGachaStatus = nil
 
 local itemBaselines, pendingDeltas, lastItemLogAt = {}, {}, {}
 local krampusPinged = false
+local lastBusoAt = 0
 
 pcall(setthreadidentity, 8)
 if getgenv().Kaitun == nil then getgenv().Kaitun = true end
@@ -511,8 +540,13 @@ GetItem = function(itemName)
 end
 
 EquipBuso = function()
-	if localPlayer.Character:FindFirstChild("HasBuso") then return end
-	commF:InvokeServer("Buso")
+	local char = localPlayer.Character
+	if not char then return end
+	if char:FindFirstChild("HasBuso") or char:FindFirstChild("_BusoLayer1", true) then return end
+	local now = tick()
+	if now - lastBusoAt < 3 then return end
+	lastBusoAt = now
+	pcall(function() commF:InvokeServer("Buso") end)
 end
 
 GetSkill = function(keys)
@@ -646,10 +680,10 @@ GetGiftBox = function()
 	local bestDist = math.huge
 	local bestBox = nil
 	for _, box in workspace.ChristmasGiftBoxes:GetChildren() do
-		local boxBody = box:FindFirstChild("BoxBody", true)
+		local boxBody = box:FindFirstChild(BOX_CORE, true)
 		if boxBody then
 			local dist = localPlayer:DistanceFromCharacter(boxBody.Position)
-			if box:GetAttribute("GiftBoxState") == "Idle" and dist < bestDist then
+			if box:GetAttribute(ATTR_STATE) == STATE_IDLE and dist < bestDist then
 				local now = tick()
 				local readyAt = giftBoxCooldowns[box]
 				if readyAt then
@@ -718,7 +752,7 @@ end
 
 IsFoe = function(mob)
 	if not mob:FindFirstChild("HumanoidRootPart") or not mob:FindFirstChild("Humanoid") or mob.Humanoid.Health <= 0 then return false end
-	if not InHouse() and not InArena() and not mob:HasTag("ChristmasGiftMob") then return false end
+	if not InHouse() and not InArena() and not CollectionService:HasTag(mob, MOB_TAG) then return false end
 	local range = if InArena() then 800 else 200
 	return localPlayer:DistanceFromCharacter(mob.HumanoidRootPart.Position) < range
 end
@@ -867,7 +901,7 @@ end
 
 BreakBox = function(box)
 	statusText = "Breaking gift boxes"
-	local boxBody = box:FindFirstChild("BoxBody", true)
+	local boxBody = box:FindFirstChild(BOX_CORE, true)
 	local startedAt = tick()
 	Tween(CFrame.new(boxBody.Position + Vector3.new(0, 8, 0)))
 	if localPlayer:DistanceFromCharacter(boxBody.Position) >= 12 then return end
@@ -875,9 +909,9 @@ BreakBox = function(box)
 		EquipTool("Melee")
 		Hit(boxBody, {})
 		task.wait(0.3)
-		if not boxBody.Parent or box:GetAttribute("GiftBoxState") ~= "Idle" or tick() - startedAt > 8 then break end
+		if not boxBody.Parent or box:GetAttribute(ATTR_STATE) ~= STATE_IDLE or tick() - startedAt > 8 then break end
 	end
-	giftBoxCooldowns[box] = tick() + 120
+	giftBoxCooldowns[box] = tick() + 90
 end
 
 Trade = function(targetPos, remoteName, actionName)
@@ -908,13 +942,24 @@ BuyCandy = function()
 	end
 end
 
+-- ============================================================================
+-- Present event helpers
+-- ============================================================================
 local function getGiftSchedule()
-	local now = os.time() + IST_OFFSET
-	local istSec = now % 86400
+	local at = workspace:GetAttribute("ChristmasPresentsAt")
+	if typeof(at) == "number" then
+		local now = workspace:GetServerTimeNow()
+		local toNext = at - now
+		if math.abs(toNext) < 7200 then
+			return toNext, -toNext, "live-attribute"
+		end
+	end
+	local istNow = os.time() + IST_OFFSET
+	local istSec = istNow % 86400
 	local diff = (istSec - GIFT_EVENT_BASE_SEC) % GIFT_EVENT_INTERVAL
 	local toNext = (GIFT_EVENT_INTERVAL - diff) % GIFT_EVENT_INTERVAL
 	if diff == 0 then toNext = 0 end
-	return toNext, diff
+	return toNext, diff, "ist-fallback"
 end
 
 local function getResetIn()
@@ -922,136 +967,148 @@ local function getResetIn()
 	return toNext
 end
 
-local function getGachaSchedule()
-	local now = os.time() + IST_OFFSET
-	local secOfHour = now % 3600
-	local base = GACHA_MINUTE * 60
-	local diff = (secOfHour - base) % 3600
-	local toNext = (3600 - diff) % 3600
-	if diff == 0 then toNext = 0 end
-	return toNext, diff
-end
-
-local function gachaTimeReached()
-	local now = os.time() + IST_OFFSET
-	local hourIdx = math.floor(now / 3600)
-	if hourIdx == gachaLastTriggerHour then return false end
-	local secOfHour = now % 3600
-	local base = GACHA_MINUTE * 60
-	if secOfHour >= base - 5 and secOfHour <= base + 20 then
-		return true, hourIdx
+local function getPresentCenter()
+	if presentStage then
+		local ok, center = pcall(function() return presentStage.center() end)
+		if ok and typeof(center) == "Vector3" then return center end
 	end
-	return false
+	return ISLAND_MIDDLE_POS
 end
 
--- ============================================================================
--- Auto Store Fruit
--- ============================================================================
-local function autoStoreFruit()
-	local stored = 0
-	local ok, err = pcall(function()
-		for _, v in ipairs(localPlayer.Backpack:GetChildren()) do
-			if v:FindFirstChild("EatRemote", true) then
-				commF:InvokeServer("StoreFruit", v:GetAttribute("OriginalName") or v.Name, v)
-				stored += 1
-				task.wait(0.15)
-			end
-		end
-		if localPlayer.Character then
-			for _, v in ipairs(localPlayer.Character:GetChildren()) do
-				if v:IsA("Tool") and v:FindFirstChild("EatRemote", true) then
-					commF:InvokeServer("StoreFruit", v:GetAttribute("OriginalName") or v.Name, v)
-					stored += 1
-					task.wait(0.15)
-				end
-			end
+local function getPresentGoal(root, hum)
+	local center = getPresentCenter()
+	local spot = center + Vector3.new(0, 0, 20)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = {root.Parent}
+	local ground = workspace:Raycast(spot + Vector3.new(0, 60, 0), Vector3.new(0, -130, 0), params)
+	local y = (ground and ground.Position.Y or center.Y) + hum.HipHeight + root.Size.Y / 2
+	return CFrame.lookAt(Vector3.new(spot.X, y, spot.Z), Vector3.new(center.X, y, center.Z))
+end
+
+local function observeEventTool(tool)
+	if giftWaveState ~= "wait_tool" then return end
+	if not tool or not tool:IsA("Tool") then return end
+	if not tool.Name:find("Holiday Gift", 1, true) then return end
+	if seenEventTools[tool] then return end
+	seenEventTools[tool] = true
+	table.insert(giftWaveEventTools, tool.Name)
+
+	postEmbed(
+		"🎁 Holiday Gift Tool Detected",
+		table.concat({
+			userBlock(), "", SEP,
+			"**🔍 Detection**",
+			string.format("• Tool Name: `%s`", tool.Name),
+			string.format("• Parent: `%s`", tool.Parent and tool.Parent.Name or "N/A"),
+			string.format("• Tools Seen This Wave: `%d`", #giftWaveEventTools), "",
+			"**⚡ Action**",
+			"• Waiting 1s before equip + Activate",
+		}, "\n"),
+		0xFFD700
+	)
+
+	task.delay(1, function()
+		if not isActive() or not tool.Parent then return end
+		local char = localPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			pcall(function()
+				hum:EquipTool(tool)
+				task.wait(0.5)
+				tool:Activate()
+			end)
 		end
 	end)
-	return ok, stored, err
 end
 
--- ============================================================================
--- Festive Gacha NPC discovery + festive spin remotes
--- ============================================================================
-local function findGachaNPC()
-	local containers = {}
-	local rsNpcs = ReplicatedStorage:FindFirstChild("NPCs")
-	if rsNpcs then table.insert(containers, rsNpcs) end
-	local wsNpcs = workspace:FindFirstChild("NPCs")
-	if wsNpcs then table.insert(containers, wsNpcs) end
-	local wsXmas = workspace:FindFirstChild("Christmas")
-	if wsXmas then table.insert(containers, wsXmas) end
-	table.insert(containers, workspace)
-
-	for _, container in ipairs(containers) do
-		for _, name in ipairs(FESTIVE_GACHA_NPC_NAMES) do
-			local ok, found = pcall(function() return container:FindFirstChild(name, true) end)
-			if ok and found then
-				if found:FindFirstChild("HumanoidRootPart") then return found end
-				if found:IsA("BasePart") then return found end
-			end
-		end
-		local ok, desc = pcall(function() return container:GetDescendants() end)
-		if ok and desc then
-			for _, obj in ipairs(desc) do
-				if obj:IsA("Model") then
-					local lower = string.lower(obj.Name)
-					if string.find(lower, "gacha") and obj:FindFirstChild("HumanoidRootPart") then
-						return obj
+local function autoStoreFruits()
+	local stored = 0
+	local storedNames = {}
+	pcall(function()
+		for _, holder in ipairs({localPlayer.Backpack, localPlayer.Character}) do
+			if holder then
+				for _, item in ipairs(holder:GetChildren()) do
+					if item:IsA("Tool") and item:FindFirstChild("EatRemote", true) then
+						local name = item:GetAttribute("OriginalName") or item.Name
+						local ok = pcall(function()
+							commF:InvokeServer("StoreFruit", name, item)
+						end)
+						if ok then
+							stored += 1
+							table.insert(storedNames, name)
+						end
+						task.wait(0.15)
 					end
 				end
 			end
 		end
-	end
-	return nil
+	end)
+	return stored, storedNames
 end
 
-local function tryFestiveSpins()
-	local candidates = {}
-	local gachaRemote = net:FindFirstChild("RF/GachaNetwork")
-	if gachaRemote then
-		for _, box in ipairs(FESTIVE_GACHA_BOX_CANDIDATES) do
-			table.insert(candidates, {
-				name = "GachaNetwork/Purchase-" .. box,
-				fn = function() gachaRemote:InvokeServer({ Context = "Purchase", BoxName = box }) end,
-			})
-		end
-		table.insert(candidates, {
-			name = "GachaNetwork/Festive-FestiveGacha",
-			fn = function() gachaRemote:InvokeServer({ Context = "Festive", BoxName = "FestiveGacha" }) end,
-		})
+local toolConnBackpack = localPlayer.Backpack.ChildAdded:Connect(observeEventTool)
+local charToolConn = nil
+local function refreshCharToolConn()
+	if charToolConn then charToolConn:Disconnect() end
+	if localPlayer.Character then
+		charToolConn = localPlayer.Character.ChildAdded:Connect(observeEventTool)
 	end
-	if christmasEvent then
-		table.insert(candidates, { name = "ChristmasEvent/FestiveGacha", fn = function() christmasEvent:InvokeServer("FestiveGacha") end })
-		table.insert(candidates, { name = "ChristmasEvent/Gacha", fn = function() christmasEvent:InvokeServer("Gacha") end })
-		table.insert(candidates, { name = "ChristmasEvent/Spin", fn = function() christmasEvent:InvokeServer("Spin") end })
-		table.insert(candidates, { name = "ChristmasEvent/FestiveSpin", fn = function() christmasEvent:InvokeServer("FestiveSpin") end })
-	end
-	local christmasGacha = remotes:FindFirstChild("ChristmasGacha")
-	if christmasGacha then
-		table.insert(candidates, { name = "ChristmasGacha/Spin", fn = function() christmasGacha:InvokeServer("Spin") end })
-		table.insert(candidates, { name = "ChristmasGacha/FestiveSpin", fn = function() christmasGacha:InvokeServer("FestiveSpin") end })
-	end
-	return candidates
 end
+refreshCharToolConn()
+localPlayer.CharacterAdded:Connect(function()
+	task.wait(0.5)
+	refreshCharToolConn()
+end)
 
 -- ============================================================================
--- Gift Wave (no picking — just travel, wait 2 min after drop, resume)
+-- Gift Wave state machine
 -- ============================================================================
+local function giftWaveShouldRun()
+	if giftWaveState ~= "idle" then return true end
+	local toNext, sinceLast = getGiftSchedule()
+	return (toNext > 0 and toNext <= 120) or (sinceLast >= 0 and sinceLast <= 120)
+end
+
 local function RunGiftWave()
 	if localPlayer.Character.Humanoid.Health <= 0 then StopTween() task.wait(1) return end
-	local toNext, sinceLast = getGiftSchedule()
+	local toNext, sinceLast, source = getGiftSchedule()
 
 	if giftWaveState == "idle" then
-		if (toNext > 0 and toNext <= 120) or sinceLast <= 120 then
+		if (toNext > 0 and toNext <= 120) or (sinceLast >= 0 and sinceLast <= 120) then
 			giftWaveState = "travel"
-			giftWaveWaitStart = tick()
+			giftWaveStart = tick()
+			giftWavePicked = false
+			giftWaveEventTools = {}
+			seenEventTools = setmetatable({}, {__mode = "k"})
+			giftWaveBaseline = {
+				candy = GetItem("Candy"),
+				stock = GetItem("Christmas Stocking"),
+				orn = GetItem("Christmas Ornament"),
+			}
+			local center = getPresentCenter()
 			postEmbed(
 				"🎁 Gift Wave Starting",
-				string.format(
-					"**Event in:** %ds\n**Time:** %s\n**User:** %s\n**Place ID:** %d",
-					math.floor(toNext), istNowString(), localPlayer.DisplayName, game.PlaceId
-				),
+				table.concat({
+					userBlock(), "", SEP,
+					"**📅 Event Info**",
+					string.format("• Event In: `%ds`", math.floor(math.max(0, toNext))),
+					string.format("• Timer Source: `%s`", source),
+					string.format("• Drop At: `%s`", tostring(workspace:GetAttribute("ChristmasPresentsAt"))), "",
+					"**📍 Present Center**",
+					string.format("• X: `%.1f`", center.X),
+					string.format("• Y: `%.1f`", center.Y),
+					string.format("• Z: `%.1f`", center.Z),
+					string.format("• Source: `%s`", presentStage and "PresentCountdown.Stage.center()" or "ISLAND_MIDDLE_POS fallback"), "",
+					"**💾 Baseline Snapshot**",
+					string.format("• 🍬 Candy: `%d`", giftWaveBaseline.candy),
+					string.format("• 🧦 Stockings: `%d`", giftWaveBaseline.stock),
+					string.format("• 🎄 Ornaments: `%d`", giftWaveBaseline.orn), "",
+					"**🎯 Pickup Plan**",
+					"• Holiday Gift tool detection + equip + Activate",
+					"• Inventory baseline diff verification",
+					"• Auto-store Devil Fruit via StoreFruit",
+				}, "\n"),
 				0x00BFFF
 			)
 		else
@@ -1071,61 +1128,162 @@ local function RunGiftWave()
 			return
 		end
 		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
-		if not hrp then return end
+		local hum = localPlayer.Character and localPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if not hrp or not hum then return end
 		local distToSanta = localPlayer:DistanceFromCharacter(SANTA_POS)
 		if distToSanta > 600 and sleighCooldownAt < tick() and type(getconnections) == "function" then
 			RideSleigh()
 			return
 		end
+		local goal = getPresentGoal(hrp, hum)
+		if (hrp.Position - goal.Position).Magnitude > 5 then
+			StopTween()
+			hrp.CFrame = goal
+			hrp.AssemblyLinearVelocity = Vector3.zero
+		end
 		StopTween()
-		hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		giftWaveWaitStart = tick()
-		giftWaveState = "wait_reset"
+		giftWaveState = "wait_drop"
 		return
 	end
 
-	if giftWaveState == "wait_reset" then
+	if giftWaveState == "wait_drop" then
 		statusText = "Standing by for gift drop"
 		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
-		if hrp and (hrp.Position - ISLAND_MIDDLE_POS).Magnitude > 8 then
-			hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
-			hrp.AssemblyLinearVelocity = Vector3.zero
+		local hum = localPlayer.Character and localPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if hrp and hum then
+			local goal = getPresentGoal(hrp, hum)
+			if (hrp.Position - goal.Position).Magnitude > 3 then
+				hrp.CFrame = goal
+				hrp.AssemblyLinearVelocity = Vector3.zero
+			end
 		end
-		if toNext == 0 or sinceLast <= 2 then
-			giftWaveState = "wait_2min"
-			giftWaveWaitStart = tick()
-			giftWaveDoneAt = tick() + 120
+		if toNext <= 0 then
+			giftWaveState = "wait_tool"
+			giftWaveDropAt = tick()
+			giftWaveBaseline = {
+				candy = GetItem("Candy"),
+				stock = GetItem("Christmas Stocking"),
+				orn = GetItem("Christmas Ornament"),
+			}
 			postEmbed(
 				"🎁 Gift Drop Started",
-				string.format(
-					"**Status:** Standing on North Pole island for 2 minutes\n**Time:** %s\n**User:** %s\n**Place ID:** %d\n**Note:** Auto-pick disabled — waiting for server drop to settle.",
-					istNowString(), localPlayer.DisplayName, game.PlaceId
-				),
+				table.concat({
+					userBlock(), "", SEP,
+					"**⏱ Timing**",
+					string.format("• Drop Detected At: `%s`", istNowString()),
+					"• Waiting For: `Holiday Gift` Tool", "",
+					"**💾 Baseline Refresh**",
+					string.format("• 🍬 Candy: `%d`", giftWaveBaseline.candy),
+					string.format("• 🧦 Stockings: `%d`", giftWaveBaseline.stock),
+					string.format("• 🎄 Ornaments: `%d`", giftWaveBaseline.orn), "",
+					"**⏳ Timeout:** 30s for tool to appear",
+					"**📡 Backpack/Character ChildAdded watchers:** ACTIVE",
+				}, "\n"),
 				0x00BFFF
 			)
-		elseif tick() - giftWaveWaitStart > 260 then
+		elseif tick() - giftWaveStart > 260 then
 			giftWaveState = "idle"
+		end
+		return
+	end
+
+	if giftWaveState == "wait_tool" then
+		statusText = "Waiting for gift"
+		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+		local hum = localPlayer.Character and localPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if hrp and hum then
+			local goal = getPresentGoal(hrp, hum)
+			if (hrp.Position - goal.Position).Magnitude > 3 then
+				hrp.CFrame = goal
+				hrp.AssemblyLinearVelocity = Vector3.zero
+			end
+		end
+
+		if giftWaveBaseline then
+			local candyNow = GetItem("Candy")
+			local stockNow = GetItem("Christmas Stocking")
+			local ornNow = GetItem("Christmas Ornament")
+			local dCandy = candyNow - giftWaveBaseline.candy
+			local dStock = stockNow - giftWaveBaseline.stock
+			local dOrn = ornNow - giftWaveBaseline.orn
+			if dCandy > 0 or dStock > 0 or dOrn > 0 then
+				giftWavePicked = true
+				local storedCount, storedNames = autoStoreFruits()
+				local totalGain = dCandy + dStock + dOrn
+				postEmbed(
+					"🎁 Gift Picked",
+					table.concat({
+						userBlock(), "", SEP,
+						"**📦 Pickup Status**",
+						string.format("• Stored: %s", totalGain > 0 and "✅ Yes" or "❌ No"),
+						"• Method: `Holiday Gift Tool + Activate()`",
+						string.format("• Time To Pick: `%.1fs`", tick() - giftWaveDropAt), "",
+						"**💰 Inventory Changes**",
+						string.format("• 🍬 Candy: `+%d` → `%d`", dCandy, candyNow),
+						string.format("• 🧦 Stockings: `+%d` → `%d`", dStock, stockNow),
+						string.format("• 🎄 Ornaments: `+%d` → `%d`", dOrn, ornNow),
+						string.format("• **Total Items Gained: `%d`**", totalGain), "",
+						"**🧰 Tools Detected**",
+						#giftWaveEventTools > 0 and string.format("• `%s`", table.concat(giftWaveEventTools, "`, `")) or "• *(none logged)*", "",
+						"**🥭 Devil Fruits Auto-Stored**",
+						storedCount > 0 and string.format("• Count: `%d`\n• Fruits: `%s`", storedCount, table.concat(storedNames, "`, `")) or "• None found in Backpack/Character", "",
+						"**⏳ Next:** waiting 2 min on island for safety",
+					}, "\n"),
+					0x00C853
+				)
+				giftWaveState = "wait_2min"
+				return
+			end
+		end
+
+		if tick() - giftWaveDropAt > 30 then
+			postEmbed(
+				"🎁 Gift Pickup Timeout",
+				table.concat({
+					userBlock(), "", SEP,
+					"**❌ Failure Reason**",
+					"• No inventory change detected after 30s",
+					"• Waited: `30s` for `Holiday Gift` tool", "",
+					"**🧰 Tools Detected**",
+					#giftWaveEventTools > 0 and string.format("• `%s`", table.concat(giftWaveEventTools, "`, `")) or "• *(none — tool never appeared)*", "",
+					"**🔍 Diagnosis**",
+					"• Possible causes: tool name mismatch, alternate parent, Activate blocked, inventory lag",
+				}, "\n"),
+				0xFF3333
+			)
+			giftWaveState = "wait_2min"
+			return
 		end
 		return
 	end
 
 	if giftWaveState == "wait_2min" then
-		statusText = "Waiting on island (2 min)"
+		statusText = "Waiting after event"
 		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
-		if hrp and (hrp.Position - ISLAND_MIDDLE_POS).Magnitude > 8 then
-			hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
-			hrp.AssemblyLinearVelocity = Vector3.zero
+		local hum = localPlayer.Character and localPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if hrp and hum then
+			local goal = getPresentGoal(hrp, hum)
+			if (hrp.Position - goal.Position).Magnitude > 3 then
+				hrp.CFrame = goal
+				hrp.AssemblyLinearVelocity = Vector3.zero
+			end
 		end
-		local remaining = math.max(0, math.ceil(giftWaveDoneAt - tick()))
-		if remaining <= 0 then
+		if tick() - giftWaveDropAt >= 120 then
 			giftWaveState = "idle"
 			postEmbed(
 				"🎁 Gift Wave Complete",
-				string.format(
-					"**Waited:** 2 minutes on North Pole island\n**Completed At:** %s\n**User:** %s (@%s)\n**Place ID:** %d\n**Executor:** %s\n**Next:** Normal farming resumed.",
-					istNowString(), localPlayer.DisplayName, localPlayer.Name, game.PlaceId, safeIdentifyExecutor()
-				),
+				table.concat({
+					userBlock(), "", SEP,
+					"**📊 Summary**",
+					string.format("• Picked: %s", giftWavePicked and "✅ Yes" or "❌ No"),
+					"• Wait Time: `2m 0s` after drop",
+					string.format("• Event Duration: `%.0fs`", tick() - giftWaveStart),
+					string.format("• Tools Seen: `%d`", #giftWaveEventTools), "",
+					"**🔄 Next Actions**",
+					"• Returning to normal farming cycle",
+					string.format("• Deliveries: %s", getgenv().SanjiDeliveries and "✅ ON" or "❌ OFF"),
+					string.format("• Festive Gacha: %s", getgenv().SanjiFestiveGacha and "✅ ON" or "❌ OFF"),
+				}, "\n"),
 				0x00C853
 			)
 		end
@@ -1133,15 +1291,81 @@ local function RunGiftWave()
 	end
 end
 
-local function giftWaveShouldRun()
-	if giftWaveState ~= "idle" then return true end
-	local toNext, sinceLast = getGiftSchedule()
-	return (toNext > 0 and toNext <= 120) or (sinceLast <= 120)
+-- ============================================================================
+-- Festive Gacha — GachaClient polling
+-- ============================================================================
+local function getGachaClient()
+	local ok, client = pcall(function()
+		return require(ReplicatedStorage.Controllers.GachaClient)
+	end)
+	if ok and client then return client end
+	return nil
 end
 
--- ============================================================================
--- Festive Gacha state machine (every xx:33 IST)
--- ============================================================================
+local function getCandySimple()
+	local data = localPlayer:FindFirstChild("Data")
+	if data then
+		local candy = data:FindFirstChild("Candy") or data:FindFirstChild("ChristmasCandy")
+		if candy and candy:IsA("ValueBase") then
+			return tonumber(candy.Value) or 0
+		end
+	end
+	return GetItem("Candy")
+end
+
+local function readGachaWait(result, ok)
+	if not (ok and type(result) == "table") then
+		return "Check", 15, "Check Failed"
+	end
+	local price = result.Price or {}
+	local cooldown = result.Cooldown or {}
+	if cooldown.RequirementMet then
+		if price.RequirementMet then
+			return nil, 3, nil
+		end
+		return "Money", 15, ("Need more Candy (Price: %s)"):format(tostring(price.Value or "?"))
+	end
+	local timeLeft = 60
+	if type(cooldown.TimeEnds) == "number" then
+		timeLeft = math.clamp(math.floor(cooldown.TimeEnds - os.time()), 15, 3600)
+	end
+	return "Cooldown", timeLeft, ("Cooldown %ds left"):format(timeLeft)
+end
+
+local function findGachaNPC()
+	local containers = {}
+	local wsNpcs = workspace:FindFirstChild("NPCs")
+	if wsNpcs then table.insert(containers, wsNpcs) end
+	local rsNpcs = ReplicatedStorage:FindFirstChild("NPCs")
+	if rsNpcs then table.insert(containers, rsNpcs) end
+	local wsXmas = workspace:FindFirstChild("Christmas")
+	if wsXmas then table.insert(containers, wsXmas) end
+	table.insert(containers, workspace)
+
+	for _, container in ipairs(containers) do
+		for _, name in ipairs(FESTIVE_GACHA_NPC_NAMES) do
+			local ok, found = pcall(function() return container:FindFirstChild(name, true) end)
+			if ok and found then
+				if found:FindFirstChild("HumanoidRootPart") then return found end
+				if found:IsA("BasePart") then return found end
+				if found:IsA("Model") and found:FindFirstChildWhichIsA("BasePart", true) then return found end
+			end
+		end
+		local ok, desc = pcall(function() return container:GetDescendants() end)
+		if ok and desc then
+			for _, obj in ipairs(desc) do
+				if obj:IsA("Model") then
+					local lower = string.lower(obj.Name)
+					if (string.find(lower, "gacha") or string.find(lower, "zioles")) and obj:FindFirstChild("HumanoidRootPart") then
+						return obj
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
 local function festiveGachaShouldRun()
 	if not getgenv().SanjiFestiveGacha then
 		if festiveGachaState ~= "idle" then
@@ -1151,41 +1375,138 @@ local function festiveGachaShouldRun()
 		return false
 	end
 	if festiveGachaState ~= "idle" then return true end
-	local reached, hourIdx = gachaTimeReached()
-	if reached then
-		gachaLastTriggerHour = hourIdx
-		return true
-	end
-	return false
+	return tick() >= festiveGachaPollAt
 end
 
 local function RunFestiveGacha()
 	if localPlayer.Character.Humanoid.Health <= 0 then StopTween() task.wait(1) return end
+
 	if festiveGachaState == "idle" then
-		festiveGachaState = "tp_to_npc"
-		festiveGachaAttemptAt = tick()
-		postEmbed(
-			"🎰 Festive Gacha — It's Time",
-			string.format(
-				"**Status:** Auto Festive Gacha enabled — teleporting to gacha NPC\n**Time:** %s\n**User:** %s (@%s)\n**Place ID:** %d\n**Executor:** %s",
-				istNowString(), localPlayer.DisplayName, localPlayer.Name, game.PlaceId, safeIdentifyExecutor()
-			),
-			0xFFD700
-		)
+		local gachaClient = getGachaClient()
+		if not gachaClient then
+			festiveGachaPollAt = tick() + 120
+			if lastGachaStatus ~= "noClient" then
+				lastGachaStatus = "noClient"
+				postEmbed(
+					"🎰 GachaClient Missing",
+					table.concat({
+						userBlock(), "", SEP,
+						"**❌ Reason**",
+						"• `ReplicatedStorage.Controllers.GachaClient` could not be required",
+						"• Retrying in `120s`", "",
+						"**⏭ Action:** Skipping this poll",
+					}, "\n"),
+					0xFF3333
+				)
+			end
+			return
+		end
+
+		local candyNow = getCandySimple()
+		if candyNow < FESTIVE_SPIN_COST then
+			festiveGachaPollAt = tick() + 60
+			if lastGachaStatus ~= "lowCandy" then
+				lastGachaStatus = "lowCandy"
+				postEmbed(
+					"🎰 Festive Gacha — Insufficient Candy",
+					table.concat({
+						userBlock(), "", SEP,
+						"**💊 Candy Check**",
+						string.format("• Candy Now: `%d`", candyNow),
+						string.format("• Required: `%d`", FESTIVE_SPIN_COST),
+						string.format("• Short By: `%d`", FESTIVE_SPIN_COST - candyNow), "",
+						"**⏭ Polling:** every `60s` while below minimum",
+					}, "\n"),
+					0xFFAA00
+				)
+			end
+			return
+		end
+
+		local ok, result = pcall(function()
+			return gachaClient:CheckGachaAsync(FESTIVE_GACHA_NAME, FESTIVE_GACHA_BOX_NAME)
+		end)
+		local status, waitTime, message = readGachaWait(result, ok)
+
+		if status == nil then
+			festiveGachaState = "tp_to_npc"
+			festiveGachaAttemptAt = tick()
+			lastGachaStatus = "ready"
+			postEmbed(
+				"🎰 Festive Gacha — Ready",
+				table.concat({
+					userBlock(), "", SEP,
+					"**✅ GachaClient Check**",
+					string.format("• `CheckGachaAsync(\"%s\", \"%s\")` → **READY**", FESTIVE_GACHA_NAME, FESTIVE_GACHA_BOX_NAME),
+					string.format("• Candy Now: `%d`", candyNow), "",
+					"**🎯 Plan**",
+					"• TP to gacha NPC",
+					string.format("• `PurchaseGachaAsync(\"%s\")`", FESTIVE_GACHA_NAME),
+					"• Auto-store Devil Fruit",
+					"• Return to North Pole",
+				}, "\n"),
+				0xFFD700
+			)
+		else
+			local nextPoll = math.max(waitTime or FESTIVE_GACHA_MIN_POLL, FESTIVE_GACHA_MIN_POLL) + 5
+			festiveGachaPollAt = tick() + nextPoll
+			if lastGachaStatus ~= status then
+				lastGachaStatus = status
+				postEmbed(
+					"🎰 Festive Gacha — Not Ready",
+					table.concat({
+						userBlock(), "", SEP,
+						"**🚧 GachaClient Status**",
+						string.format("• Status: `%s`", status),
+						string.format("• Message: `%s`", message or "N/A"),
+						string.format("• Next Poll In: `%ds`", math.floor(nextPoll)), "",
+						"**💊 Candy Check**",
+						string.format("• Candy Now: `%d`", candyNow),
+						string.format("• Required: `%d`", FESTIVE_SPIN_COST), "",
+						"**⏭ Action:** Silent polling until ready or state changes",
+					}, "\n"),
+					0xFFAA00
+				)
+			end
+		end
 		return
 	end
+
 	if festiveGachaState == "tp_to_npc" then
 		statusText = "Heading to Festive Gacha"
 		local npc = findGachaNPC()
 		if not npc then
-			postEmbed("🎰 Festive Gacha", string.format("**Status:** ❌ NPC not found\n**Time:** %s\n**User:** %s\n**Place ID:** %d", istNowString(), localPlayer.DisplayName, game.PlaceId), 0xFF3333)
+			postEmbed(
+				"🎰 Festive Gacha — NPC Not Found",
+				table.concat({
+					userBlock(), "", SEP,
+					"**❌ Failure**",
+					"• No gacha NPC matched",
+					string.format("• Searched names: `%s`", table.concat(FESTIVE_GACHA_NPC_NAMES, "`, `")),
+					"• Searched containers: `workspace.NPCs`, `ReplicatedStorage.NPCs`, `workspace.Christmas`, `workspace`",
+				}, "\n"),
+				0xFF3333
+			)
 			festiveGachaState = "idle"
+			lastGachaStatus = nil
+			festiveGachaPollAt = tick() + 60
 			return
 		end
 		local hrp = npc:FindFirstChild("HumanoidRootPart") or (npc:IsA("BasePart") and npc) or npc.PrimaryPart
 		if not hrp then
-			postEmbed("🎰 Festive Gacha", string.format("**Status:** ❌ NPC has no HRP\n**NPC:** `%s`\n**Time:** %s\n**User:** %s", npc:GetFullName(), istNowString(), localPlayer.DisplayName), 0xFF3333)
+			postEmbed(
+				"🎰 Festive Gacha — No HRP",
+				table.concat({
+					userBlock(), "", SEP,
+					"**❌ Failure**",
+					string.format("• NPC: `%s`", npc:GetFullName()),
+					"• No HumanoidRootPart or BasePart found",
+				}, "\n"),
+				0xFF3333
+			)
 			festiveGachaState = "idle"
+			lastGachaStatus = nil
+			festiveGachaPollAt = tick() + 60
 			return
 		end
 		if localPlayer:DistanceFromCharacter(hrp.Position) > 10 then
@@ -1197,53 +1518,69 @@ local function RunFestiveGacha()
 		festiveGachaAttemptAt = tick()
 		return
 	end
+
 	if festiveGachaState == "spin" then
-		if tick() - festiveGachaAttemptAt < 2 then return end
-		local candyNow = GetItem("Candy")
-		if candyNow < FESTIVE_SPIN_COST then
-			postEmbed(
-				"🎰 Festive Spin Skipped",
-				string.format(
-					"**Status:** ❌ Insufficient candy\n**Candy:** %d / %d\n**Time:** %s\n**User:** %s\n**Place ID:** %d",
-					candyNow, FESTIVE_SPIN_COST, istNowString(), localPlayer.DisplayName, game.PlaceId
-				),
-				0xFF3333
-			)
+		if tick() - festiveGachaAttemptAt < 1.8 then return end
+		local gachaClient = getGachaClient()
+		if not gachaClient then
 			festiveGachaState = "tp_back"
 			festiveGachaAttemptAt = tick()
 			return
 		end
-		local candyBefore = candyNow
-		local candidates = tryFestiveSpins()
-		local worked = nil
-		for _, c in ipairs(candidates) do
-			local ok = pcall(c.fn)
-			if ok then
-				task.wait(1)
-				if GetItem("Candy") - candyBefore <= -FESTIVE_SPIN_COST then
-					worked = c.name
-					break
-				end
-			end
-			task.wait(0.3)
-		end
-		local candyAfter = GetItem("Candy")
+		local candyBefore = getCandySimple()
+		local spinOk, spinResult = pcall(function()
+			return gachaClient:PurchaseGachaAsync(FESTIVE_GACHA_NAME)
+		end)
+		task.wait(1)
+		local candyAfter = getCandySimple()
 		local spent = candyBefore - candyAfter
-		local success = worked ~= nil
+		local success = spinOk and spent >= FESTIVE_SPIN_COST
+
 		postEmbed(
 			success and "🎰 Festive Spin Success" or "🎰 Festive Spin Failed",
-			string.format(
-				"**Status:** %s\n**Method:** `%s`\n**Candy Spent:** %d\n**Candy Now:** %d\n**Time:** %s\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
-				success and "✅ Spin done" or "❌ Spin failed (candy not deducted)",
-				worked or "none worked", spent, candyAfter, istNowString(), localPlayer.DisplayName, game.PlaceId, safeIdentifyExecutor()
-			),
+			table.concat({
+				userBlock(), "", SEP,
+				"**📊 Spin Result**",
+				string.format("• Status: %s", success and "✅ Spin Done" or "❌ Failed"),
+				string.format("• Method: `GachaClient:PurchaseGachaAsync(\"%s\")`", FESTIVE_GACHA_NAME),
+				string.format("• pcall OK: `%s`", tostring(spinOk)),
+				string.format("• Return Value: `%s`", tostring(spinResult)), "",
+				"**💊 Candy**",
+				string.format("• Before: `%d`", candyBefore),
+				string.format("• After: `%d`", candyAfter),
+				string.format("• Spent: `%d`", spent),
+				string.format("• Expected: `%d`", FESTIVE_SPIN_COST), "",
+				"**⏭ Next:** waiting 4s for fruit to appear, then auto-store",
+			}, "\n"),
 			success and 0x00C853 or 0xFF3333
 		)
-		autoStoreFruit()
+		festiveGachaState = "store_wait"
+		festiveGachaAttemptAt = tick()
+		return
+	end
+
+	if festiveGachaState == "store_wait" then
+		if tick() - festiveGachaAttemptAt < 4 then return end
+		statusText = "Storing fruit"
+		local storedCount, storedNames = autoStoreFruits()
+		postEmbed(
+			"🥭 Auto-Store Result",
+			table.concat({
+				userBlock(), "", SEP,
+				string.format("**📦 Stored Count:** `%d`", storedCount),
+				storedCount > 0 and string.format("**🍇 Fruits:** `%s`", table.concat(storedNames, "`, `")) or "**🍇 Fruits:** *(none found in Backpack/Character)*", "",
+				"**🔍 Scan**",
+				"• Backpack tools with `EatRemote`",
+				"• Character tools with `EatRemote`",
+				"• Called `CommF_:InvokeServer(\"StoreFruit\", OriginalName, tool)`",
+			}, "\n"),
+			storedCount > 0 and 0x00C853 or 0xFFAA00
+		)
 		festiveGachaState = "tp_back"
 		festiveGachaAttemptAt = tick()
 		return
 	end
+
 	if festiveGachaState == "tp_back" then
 		statusText = "Returning to North Pole"
 		local distToSanta = localPlayer:DistanceFromCharacter(SANTA_POS)
@@ -1257,6 +1594,8 @@ local function RunFestiveGacha()
 		end
 		StopTween()
 		festiveGachaState = "idle"
+		lastGachaStatus = nil
+		festiveGachaPollAt = tick() + 5
 		return
 	end
 end
@@ -1390,7 +1729,6 @@ do
 	end
 end
 
--- Background image (animated) with fire-layer fallback
 local BG_ASSET = nil
 do
 	local ok, detail = downloadToFile(BG_IMAGE_URL, "SanjiZ/bgimage.jpg")
@@ -1474,15 +1812,9 @@ local mainPill = makeInstance("TextButton", {
 makeInstance("UICorner", { Parent = mainPill, CornerRadius = UDim.new(0, 20) })
 makeInstance("UIStroke", { Parent = mainPill, Color = WHITE_COLOR, Transparency = 0.91 })
 
--- Animated fire fallback layers
 local fireLayer = makeInstance("Frame", {
-	Parent = mainPill,
-	BackgroundColor3 = WHITE_COLOR,
-	BackgroundTransparency = 0.55,
-	BorderSizePixel = 0,
-	Position = UDim2.fromOffset(3, 3),
-	Size = UDim2.new(1, -6, 1, -6),
-	ZIndex = 0,
+	Parent = mainPill, BackgroundColor3 = WHITE_COLOR, BackgroundTransparency = 0.55,
+	BorderSizePixel = 0, Position = UDim2.fromOffset(3, 3), Size = UDim2.new(1, -6, 1, -6), ZIndex = 0,
 })
 makeInstance("UICorner", { Parent = fireLayer, CornerRadius = UDim.new(0, 17) })
 local fireLayerGrad = makeInstance("UIGradient", {
@@ -1496,13 +1828,8 @@ local fireLayerGrad = makeInstance("UIGradient", {
 	}),
 })
 local fireLayer2 = makeInstance("Frame", {
-	Parent = mainPill,
-	BackgroundColor3 = WHITE_COLOR,
-	BackgroundTransparency = 0.68,
-	BorderSizePixel = 0,
-	Position = UDim2.fromOffset(7, 7),
-	Size = UDim2.new(1, -14, 1, -14),
-	ZIndex = 1,
+	Parent = mainPill, BackgroundColor3 = WHITE_COLOR, BackgroundTransparency = 0.68,
+	BorderSizePixel = 0, Position = UDim2.fromOffset(7, 7), Size = UDim2.new(1, -14, 1, -14), ZIndex = 1,
 })
 makeInstance("UICorner", { Parent = fireLayer2, CornerRadius = UDim.new(0, 15) })
 local fireLayer2Grad = makeInstance("UIGradient", {
@@ -1524,32 +1851,19 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 local borderImage = makeInstance("ImageLabel", {
-	Parent = ScreenGui,
-	BackgroundTransparency = 1,
-	Image = BORDER_ASSET,
-	ScaleType = Enum.ScaleType.Stretch,
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0, 14 + 128),
-	Size = UDim2.fromOffset(450, 346),
-	ZIndex = 1,
+	Parent = ScreenGui, BackgroundTransparency = 1, Image = BORDER_ASSET,
+	ScaleType = Enum.ScaleType.Stretch, AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0, 14 + 128), Size = UDim2.fromOffset(450, 346), ZIndex = 1,
 })
 
 makeInstance("ImageLabel", {
-	Parent = mainPill,
-	BackgroundTransparency = 1,
-	Image = N_LOGO_ASSET,
-	Position = UDim2.new(0, 13, 0, 10),
-	Size = UDim2.new(0, 20, 0, 20),
-	ZIndex = 3,
+	Parent = mainPill, BackgroundTransparency = 1, Image = N_LOGO_ASSET,
+	Position = UDim2.new(0, 13, 0, 10), Size = UDim2.new(0, 20, 0, 20), ZIndex = 3,
 })
 
 local contentGroup = makeInstance("CanvasGroup", {
-	Parent = mainPill,
-	BackgroundTransparency = 1,
-	AnchorPoint = Vector2.new(0.5, 0),
-	Position = UDim2.new(0.5, 0, 0, 0),
-	Size = UDim2.new(0, 360, 0, 286),
-	ZIndex = 3,
+	Parent = mainPill, BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.new(0, 360, 0, 286), ZIndex = 3,
 })
 
 local brandLabel = makeLabel({ Parent = mainPill, Text = "Sanji 🔥", Font = Enum.Font.BuilderSansBold, Position = UDim2.new(0, 40, 0, 12), Size = UDim2.new(0, 60, 0, 16), ZIndex = 3 })
@@ -1779,8 +2093,15 @@ local function checkKrampusReady()
 		krampusPinged = true
 		postEmbed(
 			"🎄 Krampus Materials Ready",
-			string.format("**Stockings:** %d / 10\n**Ornaments:** %d / 30\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
-				stock, orn, localPlayer.DisplayName, game.PlaceId, safeIdentifyExecutor()),
+			table.concat({
+				userBlock(), "", SEP,
+				"**🎁 Materials**",
+				string.format("• 🧦 Stockings: `%d / 10` %s", stock, stock >= 10 and "✅" or "❌"),
+				string.format("• 🎄 Ornaments: `%d / 30` %s", orn, orn >= 30 and "✅" or "❌"), "",
+				"**🚀 Action**",
+				"• Krampus can now be summoned at the Elf",
+				"• Portal entry route: `ELF_POS → ChristmasTreeElf → Summon`",
+			}, "\n"),
 			0xFFD700, KRAMPUS_PING_ID
 		)
 	end
@@ -1803,8 +2124,12 @@ local function checkItemDeltas()
 			pendingDeltas[item.key] = 0
 			postEmbed(
 				string.format("%s %s Gained", item.emoji, item.display),
-				string.format("**Gained:** +%d\n**Total:** %s\n**User:** %s (@%s)\n**Place ID:** %d\n**Executor:** %s",
-					pending, Comma(GetItem(item.key)), localPlayer.DisplayName, localPlayer.Name, game.PlaceId, safeIdentifyExecutor()),
+				table.concat({
+					userBlock(), "", SEP,
+					string.format("**+%d %s**", pending, item.display),
+					string.format("• Gained: `+%d`", pending),
+					string.format("• Total Now: `%s`", Comma(GetItem(item.key))),
+				}, "\n"),
 				item.color
 			)
 		end
@@ -1882,17 +2207,11 @@ curStatusWidth = targetStatusWidth
 foldIcon.Image = if fold == 1 then (ICONS.Open or ICONS.Fold) else ICONS.Fold
 ScreenGui.Parent = localPlayer.PlayerGui
 
--- Background image with animated Ken-Burns-style zoom, fire fallback if missing
 if BG_ASSET then
 	local bgImage = makeInstance("ImageLabel", {
-		Parent = mainPill,
-		BackgroundTransparency = 1,
-		Image = BG_ASSET,
-		ScaleType = Enum.ScaleType.Crop,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, 0, 0.5, 0),
-		Size = UDim2.new(1, 0, 1, 0),
-		ZIndex = 1,
+		Parent = mainPill, BackgroundTransparency = 1, Image = BG_ASSET,
+		ScaleType = Enum.ScaleType.Crop, AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.new(1, 0, 1, 0), ZIndex = 1,
 	})
 	fireLayer.Visible = false
 	fireLayer2.Visible = false
@@ -1977,6 +2296,19 @@ if not getgenv().LagFixed then
 	pcall(ReduceLag)
 end
 
+task.spawn(function()
+	while getgenv().KaitunId == runId do
+		if getgenv().Kaitun then
+			local char = localPlayer.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 then
+				pcall(EquipBuso)
+			end
+		end
+		task.wait(4)
+	end
+end)
+
 -- Main loop: Gift Wave > Festive Gacha > Run (Deliveries > Box open)
 while task.wait() and getgenv().KaitunId == runId do
 	if getgenv().Kaitun then
@@ -1992,4 +2324,4 @@ while task.wait() and getgenv().KaitunId == runId do
 		end
 		if not ok then warn(err) logError("Run", err) end
 	end
-end
+																							end
