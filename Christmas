@@ -4,7 +4,6 @@
 -- ============================================================================
 local gameId = game.GameId
 local HttpService = game:GetService("HttpService")
-local UserInputService = game:GetService("UserInputService")
 
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1581283842562719917/z-LnVx0coqpjw2kGDQuuycT5goBlkEjxcZD_PBP-bRTuso8OTDwt6XOGNuJQEV8kV3YH"
 local KRAMPUS_PING_ID = "1314638616135204885"
@@ -14,10 +13,10 @@ local GIFT_EVENT_BASE_SEC = 4 * 3600 + 30 * 60
 local GIFT_EVENT_INTERVAL = 2 * 3600
 
 local BORDER_IMAGE_URL = "https://img.magnific.com/free-vector/blue-rectangle-fire-frame_53876-100454.jpg"
-local BG_VIDEO_URL = "https://v1.pinimg.com/videos/iht/expMp4/9d/7b/eb/9d7beb6703b1c34d95036dfe161e69ff_720w.mp4"
+local BG_IMAGE_URL = "https://www.shutterstock.com/shutterstock/videos/4256152455/thumb/3.jpg?ip=x480"
 
--- Festive gacha config. FESTIVE_GACHA_INTERVAL is 61 min between spins.
-local FESTIVE_GACHA_INTERVAL = 61 * 60
+-- Festive gacha runs at minute 33 of every hour (IST).
+local GACHA_MINUTE = 33
 local FESTIVE_SPIN_COST = 250
 local FESTIVE_GACHA_NPC_NAMES = {
 	"FestiveGacha", "GachaNPC", "ChristmasGacha", "NoelGacha", "XmasGacha", "Zioles", "Gacha",
@@ -30,16 +29,10 @@ local function postEmbed(title, description, color, pingId)
 	pcall(function()
 		local req = request
 		if not req then
-			local ok, g = pcall(function()
-				return getgenv and getgenv()
-			end)
-			if ok and g then
-				req = g.request
-			end
+			local ok, g = pcall(function() return getgenv and getgenv() end)
+			if ok and g then req = g.request end
 		end
-		if not req then
-			return
-		end
+		if not req then return end
 		local body = {
 			embeds = {{
 				title = title,
@@ -61,37 +54,35 @@ local function postEmbed(title, description, color, pingId)
 	end)
 end
 
+local function istNowString()
+	local t = os.time() + IST_OFFSET
+	local s = t % 86400
+	return string.format("%02d:%02d:%02d IST", math.floor(s / 3600), math.floor((s % 3600) / 60), s % 60)
+end
+
 local lastErrorTime = {}
 local ERROR_COOLDOWN = 30
 
 local function safeIdentifyExecutor()
 	if type(identifyexecutor) == "function" then
 		local ok, name = pcall(identifyexecutor)
-		if ok and name then
-			return name
-		end
+		if ok and name then return name end
 	end
 	if type(getexecutorname) == "function" then
 		local ok, name = pcall(getexecutorname)
-		if ok and name then
-			return name
-		end
+		if ok and name then return name end
 	end
 	return "Unknown"
 end
 
 local function logError(source, err)
 	local now = tick()
-	if lastErrorTime[source] and now - lastErrorTime[source] < ERROR_COOLDOWN then
-		return
-	end
+	if lastErrorTime[source] and now - lastErrorTime[source] < ERROR_COOLDOWN then return end
 	lastErrorTime[source] = now
 	pcall(function()
 		local plr = game:GetService("Players").LocalPlayer
 		local info = "N/A"
-		if plr then
-			info = string.format("%s (@%s) | ID: %d", plr.DisplayName, plr.Name, plr.UserId)
-		end
+		if plr then info = string.format("%s (@%s) | ID: %d", plr.DisplayName, plr.Name, plr.UserId) end
 		postEmbed(
 			"⚠️ Sanji Hub Error",
 			string.format(
@@ -112,16 +103,10 @@ local function downloadToFile(url, path)
 		return false, "No writefile function available"
 	end
 	local ok, resp = pcall(req, { Url = url, Method = "GET" })
-	if not ok then
-		return false, "Request failed: " .. tostring(resp)
-	end
-	if not resp or not resp.Body or #resp.Body == 0 then
-		return false, "Empty response body"
-	end
+	if not ok then return false, "Request failed: " .. tostring(resp) end
+	if not resp or not resp.Body or #resp.Body == 0 then return false, "Empty response body" end
 	local okW, errW = pcall(writefile, path, resp.Body)
-	if not okW then
-		return false, "writefile failed: " .. tostring(errW)
-	end
+	if not okW then return false, "writefile failed: " .. tostring(errW) end
 	return true, "OK"
 end
 
@@ -141,16 +126,16 @@ local function reportBorderAsset(success, detail)
 	end)
 end
 
-local function reportVideoAsset(success, detail, reason)
+local function reportBgAsset(success, detail, reason)
 	pcall(function()
 		local plr = game:GetService("Players").LocalPlayer
 		local info = plr and string.format("%s (@%s)", plr.DisplayName, plr.Name) or "N/A"
 		postEmbed(
-			success and "🎬 Video Asset Loaded" or "🎬 Video Not Supported",
+			success and "🖼️ Background Image Loaded" or "🖼️ Background Image Failed",
 			string.format(
 				"**Status:** %s\n**Detail:** `%s`\n**Reason:** `%s`\n**URL:** `%s`\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
-				success and "✅ Success" or "❌ Skipped",
-				detail, reason or "N/A", BG_VIDEO_URL, info, game.PlaceId, safeIdentifyExecutor()
+				success and "✅ Success" or "❌ Failed",
+				detail, reason or "N/A", BG_IMAGE_URL, info, game.PlaceId, safeIdentifyExecutor()
 			),
 			success and 0x00C853 or 0xFFAA00
 		)
@@ -367,11 +352,12 @@ local statusRefreshAt, roomDeadline, smashCooldownAt, tradeCooldownAt, sleighCoo
 local statusText, roomKind = "Starting", "Gift"
 
 local giftWaveState = "idle"
-local giftWaveWaitStart, giftWaveCollectStart, giftWaveCollectedCount = 0, 0, 0
+local giftWaveWaitStart = 0
+local giftWaveDoneAt = 0
 
 local festiveGachaState = "idle"
-local festiveGachaNextAt = tick() + FESTIVE_GACHA_INTERVAL
 local festiveGachaAttemptAt = 0
+local gachaLastTriggerHour = -1
 
 local itemBaselines, pendingDeltas, lastItemLogAt = {}, {}, {}
 local krampusPinged = false
@@ -936,6 +922,28 @@ local function getResetIn()
 	return toNext
 end
 
+local function getGachaSchedule()
+	local now = os.time() + IST_OFFSET
+	local secOfHour = now % 3600
+	local base = GACHA_MINUTE * 60
+	local diff = (secOfHour - base) % 3600
+	local toNext = (3600 - diff) % 3600
+	if diff == 0 then toNext = 0 end
+	return toNext, diff
+end
+
+local function gachaTimeReached()
+	local now = os.time() + IST_OFFSET
+	local hourIdx = math.floor(now / 3600)
+	if hourIdx == gachaLastTriggerHour then return false end
+	local secOfHour = now % 3600
+	local base = GACHA_MINUTE * 60
+	if secOfHour >= base - 5 and secOfHour <= base + 20 then
+		return true, hourIdx
+	end
+	return false
+end
+
 -- ============================================================================
 -- Auto Store Fruit
 -- ============================================================================
@@ -1028,125 +1036,30 @@ local function tryFestiveSpins()
 end
 
 -- ============================================================================
--- Gift Wave (unchanged)
+-- Gift Wave (no picking — just travel, wait 2 min after drop, resume)
 -- ============================================================================
-local function GetDroppedGift()
-	local best, bestDist = nil, math.huge
-	local function consider(part)
-		if not part or not part:IsA("BasePart") then return end
-		if part:IsDescendantOf(localPlayer.Character) then return end
-		local boxes = workspace:FindFirstChild("ChristmasGiftBoxes")
-		if boxes and part:IsDescendantOf(boxes) then return end
-		local dCircle = (part.Position - ISLAND_MIDDLE_POS).Magnitude
-		if dCircle > 200 then return end
-		local dPlr = localPlayer:DistanceFromCharacter(part.Position)
-		if dPlr < bestDist and dPlr < 140 then
-			bestDist = dPlr
-			best = part
-		end
-	end
-	for _, d in ipairs(workspace:GetDescendants()) do
-		local okName, n = pcall(function() return string.lower(d.Name) end)
-		if okName and (string.find(n, "gift") or string.find(n, "present") or string.find(n, "drop")) then
-			if d:IsA("BasePart") then consider(d)
-			elseif d:IsA("Model") then consider(d.PrimaryPart or d:FindFirstChildWhichIsA("BasePart", true)) end
-		end
-	end
-	for _, d in ipairs(workspace:GetDescendants()) do
-		if d:IsA("ProximityPrompt") or d:IsA("ClickDetector") then
-			local p = d.Parent
-			if p and p:IsA("BasePart") then
-				local txt = string.lower(p.Name .. " " .. tostring(d.ActionText or d.Name or ""))
-				if string.find(txt, "gift") or string.find(txt, "present") or string.find(txt, "pick") or string.find(txt, "collect") or string.find(txt, "open") then
-					consider(p)
-				end
-			end
-		end
-	end
-	return best
-end
-
-local function PickDroppedGift(part)
-	if not part or not part.Parent then return false, 0, 0, 0, 0 end
-	local before = {
-		candy = GetItem("Candy"),
-		stock = GetItem("Christmas Stocking"),
-		orn = GetItem("Christmas Ornament"),
-	}
-	local tries = 0
-	for attempt = 1, 3 do
-		tries = attempt
-		if not part.Parent then break end
-		local char = localPlayer.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if hrp then
-			hrp.CFrame = CFrame.new(part.Position + Vector3.new(0, 4, 0))
-			hrp.AssemblyLinearVelocity = Vector3.zero
-		end
-		task.wait(0.15)
-		local function tryPrompts(root)
-			for _, d in ipairs(root:GetDescendants()) do
-				if d:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
-					pcall(fireproximityprompt, d)
-				elseif d:IsA("ClickDetector") and type(fireclickdetector) == "function" then
-					pcall(fireclickdetector, d)
-				end
-			end
-		end
-		tryPrompts(part)
-		if part:IsA("Model") then tryPrompts(part) end
-		if type(firetouchinterest) == "function" and hrp then
-			pcall(firetouchinterest, hrp, part, 0)
-			task.wait(0.1)
-			pcall(firetouchinterest, hrp, part, 1)
-		end
-		pcall(function()
-			local cam = workspace.CurrentCamera
-			local vp, onScreen = cam:WorldToViewportPoint(part.Position)
-			if onScreen then
-				VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
-				task.wait(0.05)
-				VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
-				task.wait(0.55)
-				VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
-			end
-		end)
-		task.wait(0.45)
-		local after = {
-			candy = GetItem("Candy"),
-			stock = GetItem("Christmas Stocking"),
-			orn = GetItem("Christmas Ornament"),
-		}
-		local dc = after.candy - before.candy
-		local ds = after.stock - before.stock
-		local do_ = after.orn - before.orn
-		if dc > 0 or ds > 0 or do_ > 0 or not part.Parent then
-			return true, tries, dc, ds, do_
-		end
-	end
-	return false, tries, 0, 0, 0
-end
-
 local function RunGiftWave()
 	if localPlayer.Character.Humanoid.Health <= 0 then StopTween() task.wait(1) return end
 	local toNext, sinceLast = getGiftSchedule()
+
 	if giftWaveState == "idle" then
-		if toNext > 0 and toNext <= 120 then
+		if (toNext > 0 and toNext <= 120) or sinceLast <= 120 then
 			giftWaveState = "travel"
 			giftWaveWaitStart = tick()
-			giftWaveCollectStart = 0
-			giftWaveCollectedCount = 0
-			postEmbed("🎁 Gift Wave Starting", string.format("**Event in:** %ds\n**User:** %s\n**Place ID:** %d", math.floor(toNext), localPlayer.DisplayName, game.PlaceId), 0x00BFFF)
-		elseif sinceLast <= 120 then
-			giftWaveState = "travel"
-			giftWaveWaitStart = tick()
-			giftWaveCollectStart = 0
-			giftWaveCollectedCount = 0
+			postEmbed(
+				"🎁 Gift Wave Starting",
+				string.format(
+					"**Event in:** %ds\n**Time:** %s\n**User:** %s\n**Place ID:** %d",
+					math.floor(toNext), istNowString(), localPlayer.DisplayName, game.PlaceId
+				),
+				0x00BFFF
+			)
 		else
 			Run()
 			return
 		end
 	end
+
 	if giftWaveState == "travel" then
 		statusText = "Heading to North Pole"
 		if InHouse() then
@@ -1168,14 +1081,10 @@ local function RunGiftWave()
 		hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		giftWaveWaitStart = tick()
-		if sinceLast >= 60 and sinceLast <= 180 then
-			giftWaveState = "collect"
-			giftWaveCollectStart = tick()
-		else
-			giftWaveState = "wait_reset"
-		end
+		giftWaveState = "wait_reset"
 		return
 	end
+
 	if giftWaveState == "wait_reset" then
 		statusText = "Standing by for gift drop"
 		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -1184,53 +1093,41 @@ local function RunGiftWave()
 			hrp.AssemblyLinearVelocity = Vector3.zero
 		end
 		if toNext == 0 or sinceLast <= 2 then
-			giftWaveState = "collect_wait"
+			giftWaveState = "wait_2min"
 			giftWaveWaitStart = tick()
-			postEmbed("🎁 Gift Drop Started", string.format("**User:** %s\n**Waiting 1 min for gifts to land.**\n**Place ID:** %d", localPlayer.DisplayName, game.PlaceId), 0x00BFFF)
+			giftWaveDoneAt = tick() + 120
+			postEmbed(
+				"🎁 Gift Drop Started",
+				string.format(
+					"**Status:** Standing on North Pole island for 2 minutes\n**Time:** %s\n**User:** %s\n**Place ID:** %d\n**Note:** Auto-pick disabled — waiting for server drop to settle.",
+					istNowString(), localPlayer.DisplayName, game.PlaceId
+				),
+				0x00BFFF
+			)
 		elseif tick() - giftWaveWaitStart > 260 then
 			giftWaveState = "idle"
 		end
 		return
 	end
-	if giftWaveState == "collect_wait" then
-		statusText = "Waiting for gift to land"
+
+	if giftWaveState == "wait_2min" then
+		statusText = "Waiting on island (2 min)"
 		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
 		if hrp and (hrp.Position - ISLAND_MIDDLE_POS).Magnitude > 8 then
 			hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
 			hrp.AssemblyLinearVelocity = Vector3.zero
 		end
-		local _, since = getGiftSchedule()
-		if since >= 60 or tick() - giftWaveWaitStart >= 60 then
-			giftWaveState = "collect"
-			giftWaveCollectStart = tick()
-		end
-		return
-	end
-	if giftWaveState == "collect" then
-		statusText = "Collecting event gift"
-		local hrp = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
-		local part = GetDroppedGift()
-		if part then
-			local okPick, tries, dc, ds, do_ = PickDroppedGift(part)
-			if okPick then giftWaveCollectedCount += 1 end
+		local remaining = math.max(0, math.ceil(giftWaveDoneAt - tick()))
+		if remaining <= 0 then
+			giftWaveState = "idle"
 			postEmbed(
-				"🎁 Gift Picked",
+				"🎁 Gift Wave Complete",
 				string.format(
-					"**Stored:** %s\n**Candy:** +%d\n**Stockings:** +%d\n**Ornaments:** +%d\n**Tries:** %d\n**User:** %s\n**Place ID:** %d",
-					okPick and "✅ Yes" or "❌ No", dc, ds, do_, tries, localPlayer.DisplayName, game.PlaceId
+					"**Waited:** 2 minutes on North Pole island\n**Completed At:** %s\n**User:** %s (@%s)\n**Place ID:** %d\n**Executor:** %s\n**Next:** Normal farming resumed.",
+					istNowString(), localPlayer.DisplayName, localPlayer.Name, game.PlaceId, safeIdentifyExecutor()
 				),
-				0x00BFFF
+				0x00C853
 			)
-			task.wait(0.5)
-		else
-			if hrp and (hrp.Position - ISLAND_MIDDLE_POS).Magnitude > 8 then
-				hrp.CFrame = CFrame.new(ISLAND_MIDDLE_POS + Vector3.new(0, 4, 0))
-				hrp.AssemblyLinearVelocity = Vector3.zero
-			end
-			if tick() - giftWaveCollectStart > 90 or (giftWaveCollectedCount > 0 and tick() - giftWaveCollectStart > 25) then
-				giftWaveState = "idle"
-				postEmbed("🎁 Gift Wave Done", string.format("**Gifts Picked:** %d\n**User:** %s\n**Place ID:** %d", giftWaveCollectedCount, localPlayer.DisplayName, game.PlaceId), 0x00BFFF)
-			end
 		end
 		return
 	end
@@ -1243,7 +1140,7 @@ local function giftWaveShouldRun()
 end
 
 -- ============================================================================
--- Festive Gacha state machine
+-- Festive Gacha state machine (every xx:33 IST)
 -- ============================================================================
 local function festiveGachaShouldRun()
 	if not getgenv().SanjiFestiveGacha then
@@ -1254,12 +1151,12 @@ local function festiveGachaShouldRun()
 		return false
 	end
 	if festiveGachaState ~= "idle" then return true end
-	if tick() < festiveGachaNextAt then return false end
-	if GetItem("Candy") < FESTIVE_SPIN_COST then
-		festiveGachaNextAt = tick() + 60
-		return false
+	local reached, hourIdx = gachaTimeReached()
+	if reached then
+		gachaLastTriggerHour = hourIdx
+		return true
 	end
-	return true
+	return false
 end
 
 local function RunFestiveGacha()
@@ -1267,21 +1164,27 @@ local function RunFestiveGacha()
 	if festiveGachaState == "idle" then
 		festiveGachaState = "tp_to_npc"
 		festiveGachaAttemptAt = tick()
+		postEmbed(
+			"🎰 Festive Gacha — It's Time",
+			string.format(
+				"**Status:** Auto Festive Gacha enabled — teleporting to gacha NPC\n**Time:** %s\n**User:** %s (@%s)\n**Place ID:** %d\n**Executor:** %s",
+				istNowString(), localPlayer.DisplayName, localPlayer.Name, game.PlaceId, safeIdentifyExecutor()
+			),
+			0xFFD700
+		)
 		return
 	end
 	if festiveGachaState == "tp_to_npc" then
 		statusText = "Heading to Festive Gacha"
 		local npc = findGachaNPC()
 		if not npc then
-			postEmbed("🎰 Festive Gacha", string.format("**Status:** ❌ NPC not found\n**User:** %s\n**Place ID:** %d", localPlayer.DisplayName, game.PlaceId), 0xFF3333)
-			festiveGachaNextAt = tick() + FESTIVE_GACHA_INTERVAL
+			postEmbed("🎰 Festive Gacha", string.format("**Status:** ❌ NPC not found\n**Time:** %s\n**User:** %s\n**Place ID:** %d", istNowString(), localPlayer.DisplayName, game.PlaceId), 0xFF3333)
 			festiveGachaState = "idle"
 			return
 		end
 		local hrp = npc:FindFirstChild("HumanoidRootPart") or (npc:IsA("BasePart") and npc) or npc.PrimaryPart
 		if not hrp then
-			postEmbed("🎰 Festive Gacha", string.format("**Status:** ❌ NPC has no HRP\n**NPC:** `%s`\n**User:** %s", npc:GetFullName(), localPlayer.DisplayName), 0xFF3333)
-			festiveGachaNextAt = tick() + FESTIVE_GACHA_INTERVAL
+			postEmbed("🎰 Festive Gacha", string.format("**Status:** ❌ NPC has no HRP\n**NPC:** `%s`\n**Time:** %s\n**User:** %s", npc:GetFullName(), istNowString(), localPlayer.DisplayName), 0xFF3333)
 			festiveGachaState = "idle"
 			return
 		end
@@ -1296,7 +1199,21 @@ local function RunFestiveGacha()
 	end
 	if festiveGachaState == "spin" then
 		if tick() - festiveGachaAttemptAt < 2 then return end
-		local candyBefore = GetItem("Candy")
+		local candyNow = GetItem("Candy")
+		if candyNow < FESTIVE_SPIN_COST then
+			postEmbed(
+				"🎰 Festive Spin Skipped",
+				string.format(
+					"**Status:** ❌ Insufficient candy\n**Candy:** %d / %d\n**Time:** %s\n**User:** %s\n**Place ID:** %d",
+					candyNow, FESTIVE_SPIN_COST, istNowString(), localPlayer.DisplayName, game.PlaceId
+				),
+				0xFF3333
+			)
+			festiveGachaState = "tp_back"
+			festiveGachaAttemptAt = tick()
+			return
+		end
+		local candyBefore = candyNow
 		local candidates = tryFestiveSpins()
 		local worked = nil
 		for _, c in ipairs(candidates) do
@@ -1316,9 +1233,9 @@ local function RunFestiveGacha()
 		postEmbed(
 			success and "🎰 Festive Spin Success" or "🎰 Festive Spin Failed",
 			string.format(
-				"**Status:** %s\n**Method:** `%s`\n**Candy Spent:** %d\n**Candy Now:** %d\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
+				"**Status:** %s\n**Method:** `%s`\n**Candy Spent:** %d\n**Candy Now:** %d\n**Time:** %s\n**User:** %s\n**Place ID:** %d\n**Executor:** %s",
 				success and "✅ Spin done" or "❌ Spin failed (candy not deducted)",
-				worked or "none worked", spent, candyAfter, localPlayer.DisplayName, game.PlaceId, safeIdentifyExecutor()
+				worked or "none worked", spent, candyAfter, istNowString(), localPlayer.DisplayName, game.PlaceId, safeIdentifyExecutor()
 			),
 			success and 0x00C853 or 0xFF3333
 		)
@@ -1340,7 +1257,6 @@ local function RunFestiveGacha()
 		end
 		StopTween()
 		festiveGachaState = "idle"
-		festiveGachaNextAt = tick() + FESTIVE_GACHA_INTERVAL
 		return
 	end
 end
@@ -1448,7 +1364,6 @@ local statusWidthVel = Vector2.zero
 
 pcall(makefolder, "SanjiZ")
 
--- Logo
 local N_LOGO_URL = "https://ih1.redbubble.net/image.5157628795.8907/st,small,507x507-pad,600x600,f8f8f8.u6.jpg"
 local N_LOGO_ASSET = "rbxassetid://93076575693709"
 do
@@ -1459,7 +1374,6 @@ do
 	end
 end
 
--- Border
 local BORDER_ASSET = "rbxassetid://93076575693709"
 do
 	local ok, detail = downloadToFile(BORDER_IMAGE_URL, "SanjiZ/blueborder.jpg")
@@ -1476,19 +1390,19 @@ do
 	end
 end
 
--- Video: skip external URLs (Roblox VideoFrame only accepts uploaded rbxassetid)
-local VIDEO_ASSET = nil
+-- Background image (animated) with fire-layer fallback
+local BG_ASSET = nil
 do
-	local lower = string.lower(BG_VIDEO_URL)
-	if string.find(lower, "^rbxassetid://") then
-		VIDEO_ASSET = BG_VIDEO_URL
-		reportVideoAsset(true, "Using Roblox rbxassetid:// video asset", "N/A")
+	local ok, detail = downloadToFile(BG_IMAGE_URL, "SanjiZ/bgimage.jpg")
+	if ok and type(getcustomasset) == "function" then
+		local okC, a = pcall(getcustomasset, "SanjiZ/bgimage.jpg")
+		if okC and a then
+			BG_ASSET = a
+		else
+			reportBgAsset(false, "getcustomasset failed", tostring(a))
+		end
 	else
-		reportVideoAsset(
-			false,
-			"External URL (not rbxassetid://)",
-			"Roblox VideoFrame requires an rbxassetid:// video uploaded via Creator Dashboard and approved by moderation. External MP4s, Pinterest links and getcustomasset content IDs are rejected by VideoFrame on all executors (including Arceus X). Using animated fire background. To enable video: upload the MP4 to Roblox, then set BG_VIDEO_URL to 'rbxassetid://<id>'."
-		)
+		reportBgAsset(false, detail, "Download failed or getcustomasset unavailable — using animated fire fallback")
 	end
 end
 
@@ -1560,7 +1474,7 @@ local mainPill = makeInstance("TextButton", {
 makeInstance("UICorner", { Parent = mainPill, CornerRadius = UDim.new(0, 20) })
 makeInstance("UIStroke", { Parent = mainPill, Color = WHITE_COLOR, Transparency = 0.91 })
 
--- Enhanced animated fire layer (double-layer, counter-rotating gradients)
+-- Animated fire fallback layers
 local fireLayer = makeInstance("Frame", {
 	Parent = mainPill,
 	BackgroundColor3 = WHITE_COLOR,
@@ -1676,7 +1590,6 @@ for idx, reqInfo in { { "Stockings", "Christmas Stocking", 10, 761 }, { "Ornamen
 	krampusReqRows[idx] = { Item = reqInfo[2], Need = reqInfo[3], Part = partLabel, Icon = iconImg }
 end
 
--- Toggle row helper (smooth slide + colour tween)
 local TOGGLE_TWEEN = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local function makeToggleRow(yPos, labelText, getter, setter)
 	makeLabel({ Parent = contentGroup, Text = labelText, TextSize = 14, Position = UDim2.fromOffset(16, yPos), Size = UDim2.new(0, 250, 0, 20) })
@@ -1969,45 +1882,27 @@ curStatusWidth = targetStatusWidth
 foldIcon.Image = if fold == 1 then (ICONS.Open or ICONS.Fold) else ICONS.Fold
 ScreenGui.Parent = localPlayer.PlayerGui
 
--- Video only when we have a real rbxassetid:// (external URLs can't play)
-if VIDEO_ASSET then
-	local bgVideo = makeInstance("VideoFrame", {
+-- Background image with animated Ken-Burns-style zoom, fire fallback if missing
+if BG_ASSET then
+	local bgImage = makeInstance("ImageLabel", {
 		Parent = mainPill,
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 0, 0, 0),
+		Image = BG_ASSET,
+		ScaleType = Enum.ScaleType.Crop,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
 		Size = UDim2.new(1, 0, 1, 0),
 		ZIndex = 1,
-		Looped = true,
-		Volume = 0,
 	})
-	local okV, errV = pcall(function()
-		bgVideo.Video = VIDEO_ASSET
-		bgVideo.Playing = true
-	end)
-	if okV then
-		task.spawn(function()
-			local waited = 0
-			while waited < 10 and not bgVideo.IsLoaded do
-				task.wait(0.25)
-				waited += 0.25
-			end
-			if bgVideo.IsLoaded then
-				reportVideoAsset(true, "VideoFrame.IsLoaded = true after " .. tostring(waited) .. "s", "N/A")
-				fireLayer.Visible = false
-				fireLayer2.Visible = false
-			else
-				reportVideoAsset(false, "VideoFrame.IsLoaded remained false after 10s", "Roblox video asset rejected or not approved for use")
-				bgVideo:Destroy()
-				fireLayer.Visible = true
-				fireLayer2.Visible = true
-			end
-		end)
-	else
-		reportVideoAsset(false, "Setting Video property failed", tostring(errV))
-		bgVideo:Destroy()
-		fireLayer.Visible = true
-		fireLayer2.Visible = true
-	end
+	fireLayer.Visible = false
+	fireLayer2.Visible = false
+	local bgTween = TweenService:Create(
+		bgImage,
+		TweenInfo.new(7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+		{ Size = UDim2.new(1.12, 0, 1.12, 0) }
+	)
+	bgTween:Play()
+	reportBgAsset(true, "Downloaded, loaded via getcustomasset and animated", "N/A")
 else
 	fireLayer.Visible = true
 	fireLayer2.Visible = true
